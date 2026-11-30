@@ -307,3 +307,12 @@ def test_heatmap_range_ignores_a_few_extreme_edge_points():
     assert 1.9 < heatmap_range(values) < 2.1
     assert heatmap_range(np.zeros(10)) == 1e-6
     assert 1.9 < heatmap_range(values[:500], values[500:]) < 2.1
+
+
+def test_heatmap_range_leaves_out_the_zeroed_half():
+    from api.results_bundle import heatmap_range
+
+    # an asymmetry map: one half zero by design, the other within +/-2 mm -
+    # the range comes from the coloured half alone
+    values = np.concatenate([np.zeros(1000), np.linspace(-2, 2, 1000)])
+    assert 1.85 < heatmap_range(values) < 2.0

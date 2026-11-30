@@ -1,17 +1,12 @@
 import * as THREE from "three";
 
 // blue (dented, negative) - white (0) - red (protruded, positive) diverging
-// scale, matching results_bundle.py's _asymmetry_figure ("bwr" colormap) so
-// the live viewer and the saved figure read the same way. gamma <1 on the
-// normalized magnitude pushes moderate deviations toward full saturation
-// sooner - pure blue/red at the extremes are already maxed out, it's the
-// middle of the range that reads as washed-out near-white without this.
-// ported from frontend_legacy/app.js's heatmapColor (the old app's own
-// version), which this used to be a plain linear blend of and looked
-// noticeably paler than.
+// scale, linear, matching results_bundle.py's figures ("bwr" colormap) so
+// the live viewer and the saved figure read the same way. (a gamma of 0.6
+// on the magnitude used to push moderate values to near-full colour, which
+// made most maps look saturated red and blue.)
 function divergingColor(t) {
-  let clamped = Math.max(-1, Math.min(1, t));
-  clamped = Math.sign(clamped) * Math.abs(clamped) ** 0.6;
+  const clamped = Math.max(-1, Math.min(1, t));
   const color = new THREE.Color();
   if (clamped < 0) color.setRGB(1 + clamped, 1 + clamped, 1);
   else color.setRGB(1, 1 - clamped, 1 - clamped);
@@ -26,11 +21,15 @@ function divergingColor(t) {
 // the 95th percentile of |deviation| rather than the very largest one: points
 // along the open edge of a scan, hair or the cap at the top of the head would
 // otherwise set the range and wash the rest of the map out to near-white.
-// anything beyond the range is drawn at full colour.
+// anything beyond the range is drawn at full colour. points at exactly zero
+// are left out - the asymmetry map zeroes one half of the face by design,
+// and counting that half would set the range from the 90th percentile of the
+// other one (results_bundle.py's heatmap_range does the same).
 export const HEATMAP_RANGE_PERCENTILE = 0.95;
 export function heatmapMaxAbs(heatmap) {
   if (!heatmap || heatmap.length === 0) return 1e-6;
-  const sorted = heatmap.map(Math.abs).sort((a, b) => a - b);
+  const sorted = Array.from(heatmap, Math.abs).filter((v) => v > 0).sort((a, b) => a - b);
+  if (sorted.length === 0) return 1e-6;
   const k = Math.min(sorted.length - 1, Math.floor(HEATMAP_RANGE_PERCENTILE * (sorted.length - 1)));
   return Math.max(sorted[k], 1e-6);
 }
@@ -41,9 +40,8 @@ export function heatmapMaxAbs(heatmap) {
 // deviation. deliberately NOT the diverging blue-white-red scale below,
 // which reads as "which way" as much as "how much" - reusing it for
 // magnitude-only data would visually claim a direction that isn't there.
-// same gamma<1 shaping as divergingColor, for the same reason (push
-// moderate values toward saturation sooner instead of washing out near
-// white in the middle of the range).
+// a gamma <1 on the magnitude pushes moderate values toward the full colour
+// sooner, so the middle of the range doesn't wash out to near-white.
 const SEQUENTIAL_MAX_COLOR = new THREE.Color(0x1f8fc7);
 function sequentialColor(t) {
   const clamped = Math.max(0, Math.min(1, t)) ** 0.6;

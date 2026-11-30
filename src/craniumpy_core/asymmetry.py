@@ -26,6 +26,9 @@ from dataclasses import dataclass
 
 import numpy as np
 import trimesh
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
 from .registration.rigid import procrustes_icp
 from .remesh import resample_mesh
@@ -45,10 +48,19 @@ from .remesh import resample_mesh
 # the full mesh, so per-vertex output resolution is unaffected.
 _ICP_PROXY_VERTICES = 8_000
 
+# the heatmap fades to zero over this distance (mm) towards the mesh's open
+# outer border. near that border the mirrored surface no longer covers the
+# original one well (the closest mirror point is pulled towards its own
+# edge), and the values grow systematically - on 25 fitted faces the mean
+# |value| in the outer 3 mm was twice that of the middle of the face. drawn
+# as is, that became a band of full colour around the edge of every map.
+# only the heatmap is faded: the asymmetry index is computed as before.
+EDGE_FADE_MM = 8.0
+
 
 @dataclass
 class AsymmetryResult:
-    heatmap: np.ndarray  # per-vertex signed distance (mm), zeroed on the left half - see module docstring
+    heatmap: np.ndarray  # per-vertex signed distance (mm), zeroed on the left half - see module docstring - and faded to zero towards the open outer border (see EDGE_FADE_MM)
     mean_asymmetry_index: float  # computed from the left half - see module docstring
 
 
@@ -62,6 +74,29 @@ def mirror_mesh(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
 def _half_mask(points: np.ndarray, half: str) -> np.ndarray:
     assert half in ("left", "right"), "half must be 'left' or 'right'"
     return points[:, 0] < 0 if half == "left" else points[:, 0] > 0
+
+
+def outer_border_fade(mesh: trimesh.Trimesh, fade_mm: float = EDGE_FADE_MM) -> np.ndarray:
+    """per-vertex weight, 0 on the mesh's open outer border rising smoothly
+    to 1 at fade_mm from it (1 everywhere for a closed mesh). small holes
+    (eyes, nostrils, gaps in a raw scan) are not the outer border and are
+    left alone: only boundary loops holding at least a fifth of all
+    boundary vertices count."""
+    n = len(mesh.vertices)
+    edges = np.sort(np.asarray(mesh.edges), axis=1)
+    unique, counts = np.unique(edges, axis=0, return_counts=True)
+    border = unique[counts == 1]
+    if len(border) == 0 or fade_mm <= 0:
+        return np.ones(n)
+    graph = csr_matrix((np.ones(len(border)), (border[:, 0], border[:, 1])), shape=(n, n))
+    _, labels = connected_components(graph, directed=False)
+    border_vertices = np.unique(border)
+    loop_sizes = np.bincount(labels[border_vertices])
+    outer = border_vertices[loop_sizes[labels[border_vertices]] >= 0.2 * len(border_vertices)]
+    points = np.asarray(mesh.vertices)
+    distance, _ = cKDTree(points[outer]).query(points)
+    t = np.clip(distance / fade_mm, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
 
 
 def calculate_asymmetry(mesh: trimesh.Trimesh, half_face: str = "left") -> AsymmetryResult:
@@ -86,7 +121,7 @@ def calculate_asymmetry(mesh: trimesh.Trimesh, half_face: str = "left") -> Asymm
     distance_original = np.linalg.norm(original_points - center, axis=1)
     distance_mirror = np.linalg.norm(closest_points - center, axis=1)
 
-    heatmap = distance_original - distance_mirror
+    heatmap = (distance_original - distance_mirror) * outer_border_fade(mesh)
     heatmap[_half_mask(original_points, "left")] = 0.0
 
     mfai_mask = _half_mask(original_points, half_face)

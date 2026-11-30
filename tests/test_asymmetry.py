@@ -9,7 +9,7 @@ a real registered face scan for that.
 import numpy as np
 import trimesh
 
-from craniumpy_core.asymmetry import calculate_asymmetry, mirror_mesh
+from craniumpy_core.asymmetry import calculate_asymmetry, mirror_mesh, outer_border_fade
 
 
 def test_mirror_mesh_flips_x_only():
@@ -47,3 +47,48 @@ def test_heatmap_is_zero_on_left_half_by_construction():
     result = calculate_asymmetry(mesh, half_face="right")
     left_mask = np.asarray(mesh.vertices)[:, 0] < 0
     assert np.all(result.heatmap[left_mask] == 0.0)
+
+
+def _open_dome(radius=40.0, subdivisions=4):
+    """the front half of a sphere (z > 0): one open outer border"""
+    sphere = trimesh.creation.icosphere(subdivisions=subdivisions, radius=radius)
+    keep = sphere.vertices[sphere.faces].mean(axis=1)[:, 2] > 0
+    dome = sphere.submesh([np.nonzero(keep)[0]], append=True)
+    return dome
+
+
+def test_outer_border_fade_is_zero_on_the_border_and_one_inside():
+    dome = _open_dome()
+    fade = outer_border_fade(dome, fade_mm=8.0)
+    edges = np.sort(dome.edges, axis=1)
+    unique, counts = np.unique(edges, axis=0, return_counts=True)
+    border = np.unique(unique[counts == 1])
+    assert np.allclose(fade[border], 0.0)
+    assert np.all(fade[dome.vertices[:, 2] > 15] == 1.0)
+
+
+def test_outer_border_fade_leaves_closed_meshes_and_small_holes_alone():
+    assert np.all(outer_border_fade(trimesh.creation.icosphere(subdivisions=3, radius=30)) == 1.0)
+    dome = _open_dome()
+    # a small hole near the top of the dome is not the outer border
+    top = np.argsort(-dome.vertices[:, 2])[0]
+    holed = dome.copy()
+    holed.update_faces(~np.any(holed.faces == top, axis=1))
+    holed.remove_unreferenced_vertices()
+    fade = outer_border_fade(holed, fade_mm=8.0)
+    assert fade[np.argmax(holed.vertices[:, 2])] == 1.0
+
+
+def test_asymmetry_heatmap_fades_out_towards_the_open_border():
+    dome = _open_dome()
+    bumped = dome.copy()
+    v = bumped.vertices.copy()
+    v[v[:, 0] > 0] *= 1.08   # the right half pushed out everywhere, up to its border
+    bumped.vertices = v
+    result = calculate_asymmetry(bumped)
+    edges = np.sort(bumped.edges, axis=1)
+    unique, counts = np.unique(edges, axis=0, return_counts=True)
+    border = np.unique(unique[counts == 1])
+    assert np.allclose(result.heatmap[border], 0.0)
+    inside = (bumped.vertices[:, 0] > 5) & (bumped.vertices[:, 2] > 20)
+    assert np.abs(result.heatmap[inside]).mean() > 0.5

@@ -294,10 +294,13 @@ def heatmap_range(*heatmaps: np.ndarray) -> float:
     of |deviation| over all the given maps, not the very largest one - a few
     points along the open edge of a scan otherwise set the range and wash the
     rest out to near-white (hair and the cap at the top of the head mostly).
-    anything beyond it is drawn at full colour. the
-    app's viewer uses the same rule (three/measurementsLayer.js's
-    heatmapMaxAbs)."""
+    anything beyond it is drawn at full colour. points at exactly zero are
+    left out: the asymmetry map zeroes one half of the face by design, and
+    counting that half would set the range from the 90th percentile of the
+    other one. the app's viewer uses the same rule
+    (three/measurementsLayer.js's heatmapMaxAbs)."""
     values = np.abs(np.concatenate([np.asarray(h, dtype=np.float64).ravel() for h in heatmaps]))
+    values = values[values > 0]
     return max(float(np.percentile(values, 95)), 1e-6) if values.size else 1e-6
 
 
