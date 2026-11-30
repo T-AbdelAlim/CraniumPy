@@ -296,3 +296,14 @@ def test_both_regions_of_one_scan_share_a_patient_folder():
 def test_zip_download_name_has_no_path_separator():
     # it ends up in a Content-Disposition filename, where a slash would be
     assert zip_download_name("scan.ply", "face", {}) == "CP_scan_face_and_forehead"
+
+
+def test_heatmap_range_ignores_a_few_extreme_edge_points():
+    from api.results_bundle import heatmap_range
+
+    # 1000 points within +/-2 mm and five stray edge points at 40 mm: the
+    # range follows the map, not the strays
+    values = np.concatenate([np.linspace(-2, 2, 1000), np.full(5, 40.0)])
+    assert 1.9 < heatmap_range(values) < 2.1
+    assert heatmap_range(np.zeros(10)) == 1e-6
+    assert 1.9 < heatmap_range(values[:500], values[500:]) < 2.1

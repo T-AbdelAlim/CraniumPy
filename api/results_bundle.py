@@ -38,6 +38,7 @@ from shapely import concave_hull
 from shapely.geometry import MultiPoint
 
 from craniumpy_core.craniometrics import CranioMeasurements, FrontalBossingResult, hc_slice_polygon
+from craniumpy_core import __version__
 from craniumpy_core.asymmetry import AsymmetryResult
 from craniumpy_core.cohort import GroupMeasurements, SagittalMidlineBand, SpreadBand
 from craniumpy_core.metopic import MetopicResult
@@ -288,6 +289,18 @@ def trends_chart_png(x_labels: list[str], series: list[TrendsChartSeries]) -> by
     return buf.getvalue()
 
 
+def heatmap_range(*heatmaps: np.ndarray) -> float:
+    """the +/- range a diverging heatmap is drawn with: the 95th percentile
+    of |deviation| over all the given maps, not the very largest one - a few
+    points along the open edge of a scan otherwise set the range and wash the
+    rest out to near-white (hair and the cap at the top of the head mostly).
+    anything beyond it is drawn at full colour. the
+    app's viewer uses the same rule (three/measurementsLayer.js's
+    heatmapMaxAbs)."""
+    values = np.abs(np.concatenate([np.asarray(h, dtype=np.float64).ravel() for h in heatmaps]))
+    return max(float(np.percentile(values, 95)), 1e-6) if values.size else 1e-6
+
+
 def _silhouette_polygon(points_2d: np.ndarray, ratio: float = 0.3) -> np.ndarray:
     """the outer 2D silhouette of a point cloud - a concave hull, not the
     convex hull (a plain convex hull would erase real concave features like
@@ -350,7 +363,7 @@ def _draw_asymmetry(
     vertices = np.asarray(mesh.vertices)
     faces = np.asarray(mesh.faces)
     heatmap = asymmetry.heatmap
-    max_abs = max(float(np.abs(heatmap).max()), 1e-6)
+    max_abs = heatmap_range(heatmap)
     horizontal_idx, vertical_idx, horizontal_label, vertical_label, show_silhouette = _ASYMMETRY_VIEWS[view]
 
     if view == "sagittal":
@@ -1433,7 +1446,7 @@ def _report_pdf(
     with PdfPages(buf) as pdf:
         title_page = Figure(figsize=(PAGE_W_IN, PAGE_H_IN))  # A4 portrait
         FigureCanvasAgg(title_page)
-        title_page.text(0.5, 0.92, "CraniumPy v2.1 Analysis Report", ha="center", fontsize=20, weight="bold")
+        title_page.text(0.5, 0.92, f"CraniumPy v{__version__} Analysis Report", ha="center", fontsize=20, weight="bold")
         title_page.text(
             0.5, 0.885,
             f"{'Cranial' if target == 'cranium' else 'Facial'} analysis - {original_filename}",
@@ -1557,7 +1570,7 @@ def longitudinal_comparison_report_pdf(
     with PdfPages(buf) as pdf:
         title_page = Figure(figsize=(PAGE_W_IN, PAGE_H_IN))
         FigureCanvasAgg(title_page)
-        title_page.text(0.5, 0.92, "CraniumPy v2.1 Longitudinal Comparison Report", ha="center", fontsize=20, weight="bold")
+        title_page.text(0.5, 0.92, f"CraniumPy v{__version__} Longitudinal Comparison Report", ha="center", fontsize=20, weight="bold")
         title_page.text(
             0.5, 0.885, f"{'Cranial' if target == 'cranium' else 'Facial'} comparison", ha="center", fontsize=11, color="#666666",
         )

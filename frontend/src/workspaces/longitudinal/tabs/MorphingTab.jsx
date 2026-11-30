@@ -51,6 +51,8 @@ export default function MorphingTab({ slots, exportDestDir, onExportDestDirChang
   const [distanceReferenceIndex, setDistanceReferenceIndex] = useState(readyIndices[0] ?? 0);
   const [templates, setTemplates] = useState([]);
   const [distanceTemplate, setDistanceTemplate] = useState("");
+  const [sizeCorrection, setSizeCorrection] = useState(false);
+  const [realign, setRealign] = useState(false);
   // an uploaded (not shipped) reference mesh for "custom template" mode -
   // just another session, the same way a TimepointSlot's own "Load
   // pre-registered file" gets one, except this one only ever gets diffed
@@ -179,7 +181,7 @@ export default function MorphingTab({ slots, exportDestDir, onExportDestDirChang
             distanceMode === "fixed" ? (referencePos >= 0 ? referencePos : 0)
             : usingCustomTemplate ? { sessionId: customTemplateSessionId, stage: "original" }
             : distanceTemplate;
-          const heatmaps = await computeDistanceHeatmaps(stages, distanceMode, option, { vsNext: true });
+          const heatmaps = await computeDistanceHeatmaps(stages, distanceMode, option, { vsNext: true, sizeCorrection, realign });
           if (cancelled) return;
           // computeDistanceHeatmaps' own "fixed" mode silently returns an
           // all-null array when it can't resolve a reference (see
@@ -206,7 +208,7 @@ export default function MorphingTab({ slots, exportDestDir, onExportDestDirChang
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sequenceKey, overlayMode, distanceMode, distanceReferenceIndex, distanceTemplate, customTemplateSessionId]);
+  }, [sequenceKey, overlayMode, distanceMode, distanceReferenceIndex, distanceTemplate, customTemplateSessionId, sizeCorrection, realign]);
 
   if (readyIndices.length < 2) {
     return <p className="hint">Register at least two timepoints in the Compare tab to morph between them.</p>;
@@ -229,7 +231,7 @@ export default function MorphingTab({ slots, exportDestDir, onExportDestDirChang
     setStatus("generating heatmap figures...");
     try {
       const stages = orderedStages.map((s) => ({ ref: slotStageRef(s.slot), label: slotLabel(s.slot, s.index), index: s.index }));
-      const { saved_to: savedTo, files } = await saveHeatmapFigures(stages, exportDestDir, videoFolderName);
+      const { saved_to: savedTo, files } = await saveHeatmapFigures(stages, exportDestDir, videoFolderName, { sizeCorrection, realign });
       setStatus(`Saved ${files.length} heatmap figure${files.length === 1 ? "" : "s"} to ${savedTo}`);
     } catch (err) {
       setStatus(`heatmap export failed: ${err.message}`);
@@ -291,6 +293,14 @@ export default function MorphingTab({ slots, exportDestDir, onExportDestDirChang
                 ))}
                 <option value={CUSTOM_TEMPLATE_VALUE}>custom (upload a file)...</option>
               </select>
+            </label>
+            <label title="scales each mesh to its reference's centroid size first, so the colours show the change in shape rather than growth - the orientation stays the one from the landmark registration">
+              <input type="checkbox" checked={sizeCorrection} onChange={(e) => setSizeCorrection(e.target.checked)} />
+              size correction
+            </label>
+            <label title="also turns each mesh onto its reference (best-fit rotation over all points) - can hide part of a real local change, so off by default">
+              <input type="checkbox" checked={realign} onChange={(e) => setRealign(e.target.checked)} />
+              re-align (rotation)
             </label>
           </>
         )}

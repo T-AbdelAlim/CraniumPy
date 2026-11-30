@@ -35,22 +35,28 @@ import { computeLongitudinalDiff } from "../../../api/longitudinal.js";
 // against stage i-1, so the LAST stage is the one left null. the morph
 // animation uses this so a leg's colours are relative to where that leg
 // is heading, not where it came from. CompareTab leaves it off.
-export async function computeDistanceHeatmaps(stages, mode, option, { vsNext = false } = {}) {
+//
+// sizeCorrection scales each stage to its reference's centroid size before
+// the diff (between visits of a growing child the plain distance is mostly
+// growth); realign adds a best-fit rotation - see
+// craniumpy_core.cohort.match_size.
+export async function computeDistanceHeatmaps(stages, mode, option, { vsNext = false, sizeCorrection = false, realign = false } = {}) {
   const heatmaps = new Array(stages.length).fill(null);
+  const opts = { sizeCorrection, realign };
 
   if (mode === "fixed") {
     const referenceRef = stages[option]?.ref;
     if (!referenceRef) return heatmaps;
     await Promise.all(
       stages.map(async (s, i) => {
-        const diff = await computeLongitudinalDiff(referenceRef, s.ref);
+        const diff = await computeLongitudinalDiff(referenceRef, s.ref, opts);
         heatmaps[i] = diff.heatmap;
       }),
     );
   } else if (mode === "longitudinal" && vsNext) {
     await Promise.all(
       stages.slice(0, -1).map(async (s, i) => {
-        const diff = await computeLongitudinalDiff(stages[i + 1].ref, s.ref);
+        const diff = await computeLongitudinalDiff(stages[i + 1].ref, s.ref, opts);
         heatmaps[i] = diff.heatmap;
       }),
     );
@@ -58,7 +64,7 @@ export async function computeDistanceHeatmaps(stages, mode, option, { vsNext = f
     await Promise.all(
       stages.slice(1).map(async (s, idx) => {
         const i = idx + 1;
-        const diff = await computeLongitudinalDiff(stages[i - 1].ref, s.ref);
+        const diff = await computeLongitudinalDiff(stages[i - 1].ref, s.ref, opts);
         heatmaps[i] = diff.heatmap;
       }),
     );
@@ -66,7 +72,7 @@ export async function computeDistanceHeatmaps(stages, mode, option, { vsNext = f
     const referenceRef = typeof option === "string" ? { template: option } : option;
     await Promise.all(
       stages.map(async (s, i) => {
-        const diff = await computeLongitudinalDiff(referenceRef, s.ref);
+        const diff = await computeLongitudinalDiff(referenceRef, s.ref, opts);
         heatmaps[i] = diff.heatmap;
       }),
     );

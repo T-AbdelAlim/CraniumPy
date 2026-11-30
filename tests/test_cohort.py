@@ -17,6 +17,7 @@ from craniumpy_core.cohort import (
     hc_ring_band,
     load_cohort_xlsx,
     load_demo_cohort,
+    match_size,
     mean_shape,
     mean_shape_with_outliers,
     measure_mean_shape,
@@ -451,3 +452,48 @@ def test_load_demo_cohort_meshes_are_averageable_within_a_template_group():
         assert len(paths) >= 2
         result = mean_shape(paths)
         assert result.source_count == len(paths)
+
+
+# --- match_size ----------------------------------------------------------
+
+
+def test_match_size_takes_uniform_growth_out_of_the_difference():
+    # a later visit that is only bigger: the plain difference is growth
+    # everywhere, the size-matched one is nothing
+    before = trimesh.creation.icosphere(subdivisions=3, radius=50)
+    after = before.copy()
+    after.vertices = after.vertices * 1.15 + np.array([0.0, 4.0, 0.0])
+    assert reference_diff(after, before).min() > 3
+    assert np.abs(reference_diff(match_size(after, before), before)).max() < 1e-6
+
+
+def test_match_size_keeps_a_real_shape_change():
+    # one side pushed out on top of growth: after matching the size, that
+    # side still stands out from the rest
+    before = trimesh.creation.icosphere(subdivisions=3, radius=50)
+    v = np.asarray(before.vertices) * 1.15
+    bulge = v[:, 0] > 30
+    v[bulge, 0] += 6
+    after = trimesh.Trimesh(v, before.faces, process=False)
+    diff = reference_diff(match_size(after, before), before)
+    assert diff[bulge].mean() > diff[~bulge].mean() + 2
+
+
+def _turned(mesh, degrees, scale=1.0):
+    a = np.radians(degrees)
+    rot = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    out = mesh.copy()
+    out.vertices = (np.asarray(mesh.vertices) @ rot.T) * scale
+    return out
+
+
+def test_match_size_keeps_the_landmark_orientation_unless_asked_to_realign():
+    # an elongated shape, grown and turned 8 degrees: size correction alone
+    # leaves the turn in the difference, re-align takes it out
+    before = trimesh.creation.icosphere(subdivisions=3, radius=50)
+    before.vertices = np.asarray(before.vertices) * np.array([1.0, 0.8, 1.4])
+    after = _turned(before, 8, scale=1.1)
+    kept = reference_diff(match_size(after, before), before)
+    realigned = reference_diff(match_size(after, before, realign=True), before)
+    assert np.abs(kept).max() > 2
+    assert np.abs(realigned).max() < 1e-6

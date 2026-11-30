@@ -22,8 +22,17 @@ function divergingColor(t) {
 // always [-maxAbs, +maxAbs]. exported so the scalar-bar legend's min/max
 // labels are guaranteed to match what applyHeatmap actually rendered,
 // instead of recomputing the same thing separately and risking drift.
+//
+// the 95th percentile of |deviation| rather than the very largest one: points
+// along the open edge of a scan, hair or the cap at the top of the head would
+// otherwise set the range and wash the rest of the map out to near-white.
+// anything beyond the range is drawn at full colour.
+export const HEATMAP_RANGE_PERCENTILE = 0.95;
 export function heatmapMaxAbs(heatmap) {
-  return Math.max(...heatmap.map(Math.abs), 1e-6);
+  if (!heatmap || heatmap.length === 0) return 1e-6;
+  const sorted = heatmap.map(Math.abs).sort((a, b) => a - b);
+  const k = Math.min(sorted.length - 1, Math.floor(HEATMAP_RANGE_PERCENTILE * (sorted.length - 1)));
+  return Math.max(sorted[k], 1e-6);
 }
 
 // white (0) -> Erasmus MC accent blue (max) sequential scale, for heatmaps that are

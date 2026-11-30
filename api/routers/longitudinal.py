@@ -17,13 +17,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import trimesh
 from fastapi import APIRouter, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 
 from craniumpy_core import cohort
 from craniumpy_core.template_registry import load_shipped_template
-from api.results_bundle import distance_heatmap_figure_png, longitudinal_comparison_report_pdf, trends_chart_png
+from api.results_bundle import (
+    distance_heatmap_figure_png,
+    heatmap_range,
+    longitudinal_comparison_report_pdf,
+    trends_chart_png,
+)
 from api.routers._group_measurements import group_measurements_response
 from api.routers.cohort import _build_export_xlsx, _sanitize_filename
 from api.schemas import (
@@ -89,11 +95,26 @@ def measure_mesh(request: LongitudinalMeasureRequest) -> CohortMeanShapeMeasurem
     return group_measurements_response(mesh, gm)
 
 
+def _corrected(mesh, reference, size_correction: bool, realign: bool):
+    """mesh scaled to reference's size and/or turned onto it before a diff
+    (see craniumpy_core.cohort.match_size); unchanged with both off."""
+    if size_correction:
+        return cohort.match_size(mesh, reference, realign=realign)
+    if realign:
+        v = np.asarray(mesh.vertices, dtype=np.float64)
+        r = np.asarray(reference.vertices, dtype=np.float64)
+        turned = mesh.copy()
+        turned.vertices = (v - v.mean(axis=0)) @ cohort.best_rotation(v - v.mean(axis=0), r - r.mean(axis=0)) + r.mean(axis=0)
+        return turned
+    return mesh
+
+
 @router.post("/diff", response_model=LongitudinalDiffResponse)
 def compute_diff(request: LongitudinalDiffRequest) -> LongitudinalDiffResponse:
     mesh_a = _resolve_mesh_ref(request.mesh_a)
     mesh_b = _resolve_mesh_ref(request.mesh_b)
     try:
+        mesh_b = _corrected(mesh_b, mesh_a, request.size_correction, request.realign)
         heatmap = cohort.reference_diff(mesh_b, mesh_a)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -198,10 +219,11 @@ def heatmap_figures(request: HeatmapFiguresRequest) -> HeatmapFiguresResponse:
     diffs = []
     for mesh, next_mesh in zip(meshes[:-1], meshes[1:]):
         try:
-            diffs.append(cohort.reference_diff(mesh, next_mesh))
+            moved = _corrected(mesh, next_mesh, request.size_correction, request.realign)
+            diffs.append(cohort.reference_diff(moved, next_mesh))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    max_abs = max(max(float(abs(d).max()) for d in diffs), 1e-6)
+    max_abs = heatmap_range(*diffs)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     files = []

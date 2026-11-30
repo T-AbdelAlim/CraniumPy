@@ -227,6 +227,43 @@ def mean_shape_with_outliers(mesh_paths: list[Path]) -> tuple[MeanShapeResult, l
     return MeanShapeResult(mesh=mean_mesh, variability=variability, source_count=len(kept_meshes)), excluded
 
 
+def match_size(mesh: trimesh.Trimesh, reference_mesh: trimesh.Trimesh, realign: bool = False) -> trimesh.Trimesh:
+    """size correction: a copy of mesh scaled about its own centroid to
+    reference_mesh's centroid size (root-mean-square distance of the points
+    from the centroid) and moved onto reference_mesh's centroid. between two
+    visits of a growing child the plain distance is mostly growth (the whole
+    surface one colour); after this it shows where the shape itself changed.
+
+    the orientation stays the one the landmark registration gave both meshes
+    (sellion and tragi) - a best-fit rotation over all points would also
+    turn part of a real, local change (a forehead advancement) into a slight
+    tilt of the whole face and spread it out. realign=True adds that
+    rotation anyway (the rotation step of a Procrustes fit, over the
+    corresponding points), for when the landmarks themselves are in doubt.
+    both meshes have to share one template topology, as for reference_diff."""
+    _validate_same_topology(mesh, reference_mesh, "mesh", "reference")
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    r = np.asarray(reference_mesh.vertices, dtype=np.float64)
+    cv, cr = v.mean(axis=0), r.mean(axis=0)
+    size_v = np.sqrt(((v - cv) ** 2).sum(axis=1).mean())
+    size_r = np.sqrt(((r - cr) ** 2).sum(axis=1).mean())
+    moved = (v - cv) * (size_r / size_v)
+    if realign:
+        moved = moved @ best_rotation(moved, r - cr)
+    matched = mesh.copy()
+    matched.vertices = moved + cr
+    return matched
+
+
+def best_rotation(points: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """the rotation R (applied as points @ R) that brings centred points
+    closest to centred target points in the least-squares sense (Kabsch),
+    without a reflection."""
+    u, _, wt = np.linalg.svd(points.T @ target)
+    d = np.sign(np.linalg.det(u @ wt))
+    return u @ np.diag([1.0, 1.0, d]) @ wt
+
+
 def reference_diff(mean_mesh: trimesh.Trimesh, reference_mesh: trimesh.Trimesh) -> np.ndarray:
     """signed per-vertex distance (mm) of mean_mesh from reference_mesh,
     projected onto the reference surface's own vertex normals - positive

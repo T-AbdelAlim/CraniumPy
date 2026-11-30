@@ -38,6 +38,8 @@ export default function CompareTab({ slots, onSlotsChange, linkCameras, onLinkCa
   const [distanceReferenceIndex, setDistanceReferenceIndex] = useState(0);
   const [templates, setTemplates] = useState([]);
   const [distanceTemplate, setDistanceTemplate] = useState("");
+  const [sizeCorrection, setSizeCorrection] = useState(false);
+  const [realign, setRealign] = useState(false);
   const [distanceHeatmaps, setDistanceHeatmaps] = useState([]); // parallel to slots
   const [distanceStatus, setDistanceStatus] = useState("");
 
@@ -70,7 +72,7 @@ export default function CompareTab({ slots, onSlotsChange, linkCameras, onLinkCa
     const readyStages = readyIndices.map((i) => stages[i]);
     const referenceReadyIndex = readyIndices.indexOf(distanceReferenceIndex);
     const option = distanceMode === "fixed" ? (referenceReadyIndex >= 0 ? referenceReadyIndex : 0) : distanceTemplate;
-    computeDistanceHeatmaps(readyStages, distanceMode, option)
+    computeDistanceHeatmaps(readyStages, distanceMode, option, { sizeCorrection, realign })
       .then((heatmaps) => {
         if (cancelled) return;
         const bySlotIndex = new Array(slots.length).fill(null);
@@ -87,7 +89,7 @@ export default function CompareTab({ slots, onSlotsChange, linkCameras, onLinkCa
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overlayMode, distanceMode, distanceReferenceIndex, distanceTemplate, JSON.stringify(readyIndices)]);
+  }, [overlayMode, distanceMode, distanceReferenceIndex, distanceTemplate, sizeCorrection, realign, JSON.stringify(readyIndices)]);
 
   useEffect(() => {
     slots.forEach((slot, i) => {
@@ -193,6 +195,14 @@ export default function CompareTab({ slots, onSlotsChange, linkCameras, onLinkCa
                   </option>
                 ))}
               </select>
+            </label>
+            <label title="scales each mesh to its reference's centroid size first, so the colours show the change in shape rather than growth - the orientation stays the one from the landmark registration">
+              <input type="checkbox" checked={sizeCorrection} onChange={(e) => setSizeCorrection(e.target.checked)} />
+              size correction
+            </label>
+            <label title="also turns each mesh onto its reference (best-fit rotation over all points) - can hide part of a real local change, so off by default">
+              <input type="checkbox" checked={realign} onChange={(e) => setRealign(e.target.checked)} />
+              re-align (rotation)
             </label>
           </>
         )}

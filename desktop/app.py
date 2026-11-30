@@ -19,6 +19,7 @@ import uvicorn
 import webview
 
 from api.main import app
+from craniumpy_core import __version__
 from api.results_bundle import prepare_new_cohort_path
 
 HOST = "127.0.0.1"
@@ -224,7 +225,7 @@ def main() -> None:
     webview.settings["ALLOW_DOWNLOADS"] = True
 
     api = Api()
-    window = webview.create_window("CraniumPy v2.1", f"http://{HOST}:{PORT}", width=1280, height=800, js_api=api)
+    window = webview.create_window(f"CraniumPy v{__version__}", f"http://{HOST}:{PORT}", width=1280, height=800, js_api=api)
     api._window = window
     window.events.loaded += lambda: _register_native_drop(window)
     webview.start(icon=str(ICON_PATH) if ICON_PATH.is_file() else None)

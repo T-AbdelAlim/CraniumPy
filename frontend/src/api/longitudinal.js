@@ -40,11 +40,20 @@ export async function measureMesh(ref, target) {
 // topology (same vertex count/face connectivity), or this comes back as a
 // real error message rather than a silently meaningless comparison. see
 // craniumpy_core.cohort.reference_diff.
-export async function computeLongitudinalDiff(meshRefA, meshRefB) {
+// sizeCorrection: meshRefB scaled to meshRefA's centroid size first, so the
+// heatmap shows the change in shape rather than the growth between two
+// visits (orientation kept from the landmark registration); realign adds a
+// best-fit rotation on top - see craniumpy_core.cohort.match_size.
+export async function computeLongitudinalDiff(meshRefA, meshRefB, { sizeCorrection = false, realign = false } = {}) {
   const response = await fetch("/api/longitudinal/diff", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mesh_a: meshRefBody(meshRefA), mesh_b: meshRefBody(meshRefB) }),
+    body: JSON.stringify({
+      mesh_a: meshRefBody(meshRefA),
+      mesh_b: meshRefBody(meshRefB),
+      size_correction: sizeCorrection,
+      realign,
+    }),
   });
   if (!response.ok) throw new Error(await response.text());
   return response.json(); // {heatmap, vertex_count}
@@ -97,7 +106,7 @@ export async function saveTrendsExport(xLabels, series, destDir, folderName) {
 // consecutive pair (n stages -> n-1 figures) into
 // destDir/folderName/heatmaps/ - see api/routers/longitudinal.py's
 // heatmap_figures.
-export async function saveHeatmapFigures(stages, destDir, folderName) {
+export async function saveHeatmapFigures(stages, destDir, folderName, { sizeCorrection = false, realign = false } = {}) {
   const response = await fetch("/api/longitudinal/heatmap-figures", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -105,6 +114,8 @@ export async function saveHeatmapFigures(stages, destDir, folderName) {
       stages: stages.map((s) => ({ ref: meshRefBody(s.ref), label: s.label, index: s.index })),
       dest_dir: destDir,
       folder_name: folderName,
+      size_correction: sizeCorrection,
+      realign,
     }),
   });
   if (!response.ok) throw new Error(await response.text());

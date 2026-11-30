@@ -11,6 +11,8 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from craniumpy_core import __version__
+
 from api.routers.cohort import router as cohort_router
 from api.routers.facial import router as facial_router
 from api.routers.longitudinal import router as longitudinal_router
@@ -33,12 +35,12 @@ if getattr(sys, "frozen", False):
 else:
     FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
-app = FastAPI(title="CraniumPy v2.1")
+app = FastAPI(title=f"CraniumPy v{__version__}")
 
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "version": "0.1.0"}
+    return {"status": "ok", "version": __version__}
 
 
 app.include_router(mesh_router)

@@ -685,6 +685,11 @@ class LongitudinalMeshRef(BaseModel):
 class LongitudinalDiffRequest(BaseModel):
     mesh_a: LongitudinalMeshRef
     mesh_b: LongitudinalMeshRef
+    # size correction: mesh_b scaled to mesh_a's centroid size first, so
+    # growth between visits doesn't colour the whole surface; realign adds a
+    # best-fit rotation on top (see craniumpy_core.cohort.match_size)
+    size_correction: bool = False
+    realign: bool = False
 
 
 class LongitudinalDiffResponse(BaseModel):
@@ -765,6 +770,8 @@ class HeatmapFiguresRequest(BaseModel):
     stages: list[HeatmapFigureStage]
     dest_dir: str
     folder_name: str
+    size_correction: bool = False  # as LongitudinalDiffRequest
+    realign: bool = False
 
 
 class HeatmapFiguresResponse(BaseModel):

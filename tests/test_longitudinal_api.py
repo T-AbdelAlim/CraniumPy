@@ -234,6 +234,23 @@ def test_heatmap_figures_writes_n_minus_one_pngs_into_a_heatmaps_folder(client, 
     assert (folder / "heatmap_t0_to_t1.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
+def test_diff_and_heatmap_figures_accept_size_correction_and_realign(client, tmp_path):
+    response = client.post(
+        "/api/longitudinal/diff",
+        json={"mesh_a": {"template": "clipped_template_xy"}, "mesh_b": {"template": "clipped_template_xy"},
+              "size_correction": True, "realign": True},
+    )
+    assert response.status_code == 200, response.text
+    assert max(abs(v) for v in response.json()["heatmap"]) < 1e-6
+
+    response = client.post(
+        "/api/longitudinal/heatmap-figures",
+        json=_heatmap_request(tmp_path, ["clipped_template_xy"] * 2, size_correction=True, realign=True),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["files"] == ["heatmap_t0_to_t1.png"]
+
+
 def test_heatmap_figures_needs_at_least_two_stages(client, tmp_path):
     response = client.post(
         "/api/longitudinal/heatmap-figures", json=_heatmap_request(tmp_path, ["clipped_template_xy"])

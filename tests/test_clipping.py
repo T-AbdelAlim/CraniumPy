@@ -59,6 +59,14 @@ def test_clip_sphere_keeps_outside():
     assert 0 < len(clipped.vertices) < len(mesh.vertices)
 
 
+def test_clip_sphere_that_keeps_nothing_says_so():
+    # landmarks far off the head put the trim sphere where there's no
+    # surface at all
+    mesh = trimesh.creation.icosphere(subdivisions=3, radius=20)
+    with pytest.raises(ValueError, match="no surface"):
+        clip_sphere(mesh, center=(500, 0, 0), radius=8, keep_inside=True)
+
+
 @pytest.fixture(scope="module")
 def test_mesh() -> trimesh.Trimesh:
     return load_mesh(TEST_MESH_PATH)

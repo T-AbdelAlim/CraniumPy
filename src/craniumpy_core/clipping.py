@@ -97,6 +97,10 @@ def clip_sphere(mesh: trimesh.Trimesh, center, radius: float, keep_inside: bool 
     else:
         face_mask = ~vertex_in[mesh.faces].any(axis=1)
     face_indices = np.nonzero(face_mask)[0]
+    # submesh hands back an empty list rather than a mesh when nothing is
+    # kept, which only failed later with an unrelated-looking error
+    if len(face_indices) == 0:
+        raise ValueError("the clip left no surface - check that the landmarks are on the head")
     return mesh.submesh([face_indices], append=True)
 
 

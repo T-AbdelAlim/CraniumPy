@@ -256,7 +256,8 @@ export default function MeanShapeTab({ rows, filters }) {
     clearOverlays();
     v.hideHeatmap();
     if (view === "asymmetry") {
-      v.showHeatmap(data.asymmetry.heatmap);
+      // nothing drawn on top of this one, so no reason to dim the surface
+      v.showHeatmap(data.asymmetry.heatmap, { dim: false });
       return;
     }
     if (data.craniometrics) {
