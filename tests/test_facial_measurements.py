@@ -19,6 +19,9 @@ from craniumpy_core.facial_measurements import (
     geodesic_distance,
     geodesic_path_vertices,
     nearest_vertex_index,
+    half_vertex_mask,
+    smooth_boundary_vertices,
+    smooth_closed_curve,
     straight_distance,
 )
 
@@ -257,3 +260,148 @@ def test_compute_measurement_rejects_unknown_type():
     topology = build_topology(mesh)
     with pytest.raises(ValueError, match="unknown measurement type"):
         compute_measurement(mesh, topology, "volume", [0, 1])
+
+
+# --- smooth outlines / region asymmetry -------------------------------------
+
+
+def test_smooth_closed_curve_passes_through_every_control_point_and_closes():
+    square = np.array([[0.0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]])
+    curve = smooth_closed_curve(square, samples_per_segment=8)
+    assert len(curve) == 32
+    for k, p in enumerate(square):
+        assert np.allclose(curve[k * 8], p)
+    # rounder than the square: the curve bulges past the straight edges
+    assert curve[:, 0].max() > 10.0 and curve[:, 0].min() < 0.0
+
+
+def test_smooth_boundary_encloses_the_region_inside_the_points():
+    nx = 21
+    mesh = _grid_mesh(nx, nx)
+    ring = [_vertex_index(nx, i, j) for i, j in ((5, 10), (10, 5), (15, 10), (10, 15))]
+    loop = smooth_boundary_vertices(mesh, ring)
+    assert len(loop) > 20
+    assert all(idx in loop for idx in ring)
+    topology = build_topology(mesh)
+    from craniumpy_core.facial_measurements import build_smooth_boundary
+
+    boundary = build_smooth_boundary(mesh, topology, ring)
+    inside = set(np.unique(mesh.faces[boundary.face_indices]).tolist())
+    assert _vertex_index(nx, 10, 10) in inside
+    assert _vertex_index(nx, 0, 0) not in inside
+
+
+def test_half_vertex_mask_patient_right_is_negative_x():
+    mesh = trimesh.Trimesh(vertices=np.array([[-1.0, 0, 0], [1, 0, 0], [0, 1, 0]]), faces=np.array([[0, 1, 2]]), process=False)
+    assert half_vertex_mask(mesh, "right").tolist() == [True, False, False]
+    assert half_vertex_mask(mesh, "left").tolist() == [False, True, False]
+
+
+def _centred_grid(nx: int) -> trimesh.Trimesh:
+    mesh = _grid_mesh(nx, nx)
+    half = (nx - 1) / 2
+    mesh.vertices = np.asarray(mesh.vertices) - [half, half, 0.0]  # centred on x = 0
+    return mesh
+
+
+def _shoelace(curve: np.ndarray) -> float:
+    x, y = curve[:, 0], curve[:, 1]
+    return 0.5 * abs(np.dot(x, np.roll(y, 1)) - np.dot(y, np.roll(x, 1)))
+
+
+def test_smooth_region_area_is_the_area_inside_the_smooth_curve():
+    from craniumpy_core.facial_measurements import build_smooth_boundary, smooth_region, smooth_region_area
+
+    nx = 21
+    mesh = _grid_mesh(nx, nx)
+    ring = [_vertex_index(nx, i, j) for i, j in ((4, 4), (15, 5), (16, 16), (6, 14))]
+    boundary = build_smooth_boundary(mesh, build_topology(mesh), ring)
+    region = smooth_region(mesh, boundary, ring)
+    exact = _shoelace(smooth_closed_curve(mesh.vertices[ring], 2000))
+    assert smooth_region_area(mesh, region) == pytest.approx(exact, rel=0.002)
+    # the filled triangles cover the same area
+    tris = region.triangles(mesh)
+    assert 0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1).sum() == pytest.approx(
+        smooth_region_area(mesh, region)
+    )
+
+
+def test_outline_curve_with_a_side_stays_on_that_half():
+    from craniumpy_core.facial_measurements import outline_curve
+
+    nx = 21
+    mesh = _centred_grid(nx)
+    # a rectangle with one side on the midline - the curve through
+    # its corners bulges over it
+    corners = ((10, 2), (2, 2), (2, 18), (10, 18))
+    ring = [_vertex_index(nx, i, j) for i, j in corners]
+    assert outline_curve(mesh, ring)[:, 0].max() > 0.0
+    assert outline_curve(mesh, ring, "right")[:, 0].max() <= 1e-9
+    mirrored = [_vertex_index(nx, 20 - i, j) for i, j in corners]
+    assert outline_curve(mesh, mirrored)[:, 0].min() < 0.0
+    assert outline_curve(mesh, mirrored, "left")[:, 0].min() >= -1e-9
+
+
+def test_smooth_region_asymmetry_is_the_area_weighted_mean_on_the_chosen_half():
+    from craniumpy_core.facial_measurements import build_smooth_boundary, smooth_region, smooth_region_asymmetry
+
+    nx = 21
+    mesh = _centred_grid(nx)
+    ring = [_vertex_index(nx, i, j) for i, j in ((2, 10), (10, 2), (18, 10), (10, 18))]
+    boundary = build_smooth_boundary(mesh, build_topology(mesh), ring)
+    x = np.asarray(mesh.vertices)[:, 0]
+
+    right = smooth_region(mesh, boundary, ring, "right")
+    tris = right.triangles(mesh)
+    assert tris.mean(axis=1)[:, 0].max() <= 1e-9
+    assert smooth_region_asymmetry(mesh, right, np.full(len(x), 2.0), "right") == pytest.approx(2.0)
+    # a distance that is linear over each triangle (|x| on this half) is
+    # averaged exactly: the area-weighted mean of the triangle centres' |x|
+    areas = 0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    expected = (areas * -tris.mean(axis=1)[:, 0]).sum() / areas.sum()
+    assert smooth_region_asymmetry(mesh, right, -x, "right") == pytest.approx(expected)
+
+    left = smooth_region(mesh, boundary, ring, "left")
+    assert smooth_region_asymmetry(mesh, left, np.where(x >= 0, 5.0, 0.0), "left") == pytest.approx(5.0)
+
+
+def test_compute_measurement_asymmetry_needs_its_side_and_distances():
+    nx = 9
+    mesh = _grid_mesh(nx, nx)
+    ring = [_vertex_index(nx, i, j) for i, j in ((2, 4), (4, 2), (6, 4), (4, 6))]
+    from craniumpy_core.facial_measurements import build_smooth_boundary
+
+    boundary = build_smooth_boundary(mesh, build_topology(mesh), ring)
+    with pytest.raises(ValueError):
+        compute_measurement(mesh, build_topology(mesh), "asymmetry", ring, boundary=boundary)
+
+
+def test_an_outline_traced_on_the_template_lands_at_the_same_place_on_a_registered_mesh():
+    from craniumpy_core.facial_measurements import build_smooth_boundary, outline_curve, region_candidates, trace_outline
+
+    nx = 21
+    template = _grid_mesh(nx, nx)
+    ring = [_vertex_index(nx, i, j) for i, j in ((4, 4), (15, 5), (16, 16), (6, 14))]
+    boundary = build_smooth_boundary(template, build_topology(template), ring)
+    trace = trace_outline(template, boundary, ring)
+    near = region_candidates(template, boundary)
+    # on the template itself it is the template's own outline
+    assert np.allclose(outline_curve(template, ring, near_faces=near, reference=trace), outline_curve(template, ring, near_faces=near))
+
+    # a registered mesh (same topology) with a bump: every sample sits in
+    # the same face, at the same barycentric position
+    bumped = template.copy()
+    v = bumped.vertices
+    bumped.vertices = np.column_stack([v[:, 0], v[:, 1], 3.0 * np.exp(-((v[:, 0] - 10) ** 2 + (v[:, 1] - 10) ** 2) / 20.0)])
+    curve = outline_curve(bumped, ring, near_faces=near, reference=trace)
+    expected = (bumped.vertices[bumped.faces[trace.faces]] * trace.bary[:, :, None]).sum(axis=1)
+    assert np.allclose(curve, expected)
+
+    # a corrected point moves only the two segments next to it
+    moved = list(ring)
+    moved[2] = _vertex_index(nx, 18, 18)
+    shifted = outline_curve(bumped, moved, near_faces=near, reference=trace)
+    per_segment = len(curve) // len(ring)
+    untouched = np.r_[0 : per_segment + 1, 3 * per_segment + 1 : len(curve)]
+    assert np.allclose(shifted[untouched], curve[untouched])
+    assert np.allclose(shifted[2 * per_segment], bumped.vertices[moved[2]], atol=1e-6)

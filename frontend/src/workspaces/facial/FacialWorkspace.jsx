@@ -12,7 +12,18 @@ import {
   previewFacialMeasurements,
   startFacialBatch,
 } from "../../api/facial.js";
-import { colorForMeasurement, colorToThreeHex, maxPointIndex, mergeRenderGeometry } from "./lib/points.js";
+import { definitionsFromFile, definitionsToFile, downloadJson } from "./lib/definitions.js";
+import { createLatestQueue } from "./lib/latestQueue.js";
+import {
+  colorForMeasurement,
+  colorToThreeHex,
+  isRegionType,
+  maxPointCount,
+  maxPointIndex,
+  mergeRenderGeometry,
+  onSide,
+  SIDE_LABELS,
+} from "./lib/points.js";
 
 // 4th top-level workspace alongside Patients/Longitudinal/Cohort (see
 // components/shell/Shell.jsx's nav) - define custom point-to-point
@@ -45,7 +56,7 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
   // isn't) - the restore effect below re-fetches it alongside values.
   const [measurementRenderPaths, setMeasurementRenderPaths] = useState({});
   const [measurementRenderFaces, setMeasurementRenderFaces] = useState({});
-  const [pendingMeasurement, setPendingMeasurement] = useState(null); // {type, pointIds} | null
+  const [pendingMeasurement, setPendingMeasurement] = useState(null); // {type, pointIds, side?} | null
   // live boundary/fill preview for an in-progress Area measurement, once
   // it has enough points to close a loop - same renderPath/renderFaces
   // shape a confirmed measurement gets, just not yet keyed by a real
@@ -57,6 +68,11 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
   const [batchResults, setBatchResults] = useState(initialSnapshot?.batchResults ?? []);
   const [activeFileIndex, setActiveFileIndex] = useState(initialSnapshot?.activeFileIndex ?? 0);
   const [batchPickStatus, setBatchPickStatus] = useState("");
+  const [listStatus, setListStatus] = useState("");
+  // points corrected by hand in an earlier session, from a loaded landmarks
+  // file: {filename: {pointId: point}} - applied to files of the same name
+  // when a batch starts
+  const [fileCorrections, setFileCorrections] = useState({});
 
   const defineViewerRef = useRef(null);
   const batchViewerRef = useRef(null);
@@ -69,6 +85,43 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
   // resolves, so two picks fired within the same network-latency window
   // can never land on the same id.
   const nextPointIndexRef = useRef(maxPointIndex(initialSnapshot?.points ?? {}) + 1);
+  // the latest points / in-progress measurement, for the async handlers
+  // below: a pick or drag that resolves after another one must build on
+  // what that one left, not on the state this render closed over. kept in
+  // step with every change made here (and re-synced each render).
+  const pointsRef = useRef(points);
+  const pendingRef = useRef(pendingMeasurement);
+  const measurementsRef = useRef(measurements);
+  pointsRef.current = points;
+  pendingRef.current = pendingMeasurement;
+  measurementsRef.current = measurements;
+
+  // drags send their updates through these, one request at a time with
+  // only the latest position (see lib/latestQueue.js) - the queues are
+  // made once and call whatever handler the latest render left in the ref
+  const dragPreviewRef = useRef(null);
+  const correctionRef = useRef(null);
+  const dragQueueRef = useRef(null);
+  const correctionQueueRef = useRef(null);
+  // batch check: each file's points as the batch gave them (what "reset"
+  // goes back to), and the moves made since, newest last - {filename:
+  // [{pointId, point (where it was before the move)}]} - for undo
+  const batchOriginalPointsRef = useRef({});
+  const [correctionHistory, setCorrectionHistory] = useState({});
+  const correctionHistoryRef = useRef({});
+  const batchResultsRef = useRef([]);
+  if (!dragQueueRef.current) dragQueueRef.current = createLatestQueue((pointId) => dragPreviewRef.current(pointId));
+  if (!correctionQueueRef.current) correctionQueueRef.current = createLatestQueue((job) => correctionRef.current(job));
+
+  function commitPoints(next) {
+    pointsRef.current = next;
+    setPoints(next);
+  }
+
+  function commitPending(next) {
+    pendingRef.current = next;
+    setPendingMeasurement(next);
+  }
 
   useEffect(() => {
     onSnapshotChange?.({ templateId, templateSource, points, measurements, activeTab, batchId, batchResults, activeFileIndex });
@@ -85,14 +138,15 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
       setTemplateSource(opts.path ? "custom" : "default");
       await defineViewerRef.current?.displayMesh(facialTemplateMeshUrl(newId), { selectionHasTexture: false });
       setTemplateStatus(`${vertexCount} vertices, ${faceCount} faces`);
-      setPoints({});
+      commitPoints({});
       nextPointIndexRef.current = 1;
       setMeasurements([]);
+      setFileCorrections({});
       setMeasurementValues({});
       setMeasurementValueErrors({});
       setMeasurementRenderPaths({});
       setMeasurementRenderFaces({});
-      setPendingMeasurement(null);
+      commitPending(null);
       setBatchId(null);
       setBatchResults([]);
       setActiveFileIndex(0);
@@ -149,37 +203,59 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
   }
 
   async function handlePick(rawPoint) {
-    if (activeTab !== "define" || !pendingMeasurement || !templateId) return;
-    const required = pendingMeasurement.type === "linear" ? 2 : pendingMeasurement.type === "angular" ? 3 : Infinity;
-    if (pendingMeasurement.pointIds.length >= required) return;
+    const pending = pendingRef.current;
+    if (activeTab !== "define" || !pending || !templateId) return;
+    if (pending.pointIds.length >= maxPointCount(pending.type)) return;
     // claimed synchronously, before the await below - see
     // nextPointIndexRef's own comment for why this can't be computed from
     // `points` after the pick resolves.
     const id = `p${nextPointIndexRef.current++}`;
     try {
       const { point: snapped } = await pickFacialPoint(templateId, rawPoint);
-      const nextPoints = { ...points, [id]: snapped };
-      const nextPointIds = [...pendingMeasurement.pointIds, id];
-      setPoints(nextPoints);
-      setPendingMeasurement((prev) => (prev ? { ...prev, pointIds: nextPointIds } : prev));
-      if (pendingMeasurement.type === "area" && nextPointIds.length >= 3) {
-        await previewPendingArea(nextPoints, nextPointIds);
+      const current = pendingRef.current;
+      if (!current || current.type !== pending.type) return; // cancelled while the pick was on its way
+      if (current.type === "asymmetry" && !onSide(snapped, current.side)) {
+        // shown for a moment in place of the template line, then put back
+        const message = `that point is on the other half - place it on the highlighted ${SIDE_LABELS[current.side]}`;
+        const before = templateStatus;
+        setTemplateStatus(message);
+        setTimeout(() => setTemplateStatus((now) => (now === message ? before : now)), 4000);
+        return;
       }
+      const nextPoints = { ...pointsRef.current, [id]: snapped };
+      const nextPending = { ...current, pointIds: [...current.pointIds, id] };
+      commitPoints(nextPoints);
+      commitPending(nextPending);
+      await previewPending(nextPoints, nextPending);
     } catch (err) {
       setTemplateStatus(`pick failed: ${err.message}`);
     }
   }
 
-  // live boundary/fill for an Area measurement still being composed - once
-  // 3+ points exist there's a real loop to close, so this fires the same
-  // preview a confirmed measurement's own renderPath/renderFaces come
-  // from, keyed under a throwaway id since there's no real measurement yet
-  // (see pendingRenderPath/pendingRenderFaces above). token-guarded like
-  // handleDrag - a fast run of picks can fire several of these before the
-  // first resolves.
-  async function previewPendingArea(nextPoints, nextPointIds) {
+  // live outline/fill for a region (Surface Area or Asymmetry) measurement
+  // still being composed - once 3+ points exist there's a real loop to
+  // close, so this fires the same preview a confirmed measurement's own
+  // renderPath/renderFaces come from, keyed under a throwaway id since
+  // there's no real measurement yet (see pendingRenderPath/pendingRenderFaces
+  // above). called after every pick, drag and undo of a pending point.
+  // token-guarded like handleDrag - a fast run of picks can fire several
+  // of these before the first resolves.
+  async function previewPending(nextPoints, pending) {
     const token = ++areaPreviewTokenRef.current;
-    const def = { id: "pending", name: "pending", abbreviation: "pending", type: "area", pointIds: nextPointIds, geodesic: false };
+    if (!pending || !isRegionType(pending.type) || pending.pointIds.length < 3) {
+      setPendingRenderPath(null);
+      setPendingRenderFaces(null);
+      return;
+    }
+    const def = {
+      id: "pending",
+      name: "pending",
+      abbreviation: "pending",
+      type: pending.type,
+      pointIds: pending.pointIds,
+      geodesic: false,
+      side: pending.side,
+    };
     try {
       const { renderPaths, renderFaces } = await previewFacialMeasurements(templateId, nextPoints, [def]);
       if (token !== areaPreviewTokenRef.current) return;
@@ -191,18 +267,73 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
     }
   }
 
+  // takes the last placed point of the measurement being composed back -
+  // repeatable all the way to the first one. the button in the form and
+  // ctrl+z both land here. a point another measurement also uses (possible
+  // while editing one) stays where it is.
+  function handleUndoPoint() {
+    const pending = pendingRef.current;
+    if (!pending || pending.pointIds.length === 0) return;
+    const last = pending.pointIds[pending.pointIds.length - 1];
+    const nextPoints = { ...pointsRef.current };
+    const sharedWithOthers = measurementsRef.current.some((m) => m.pointIds.includes(last));
+    if (!sharedWithOthers && !pending.pointIds.slice(0, -1).includes(last)) delete nextPoints[last];
+    const nextPending = { ...pending, pointIds: pending.pointIds.slice(0, -1) };
+    commitPoints(nextPoints);
+    commitPending(nextPending);
+    previewPending(nextPoints, nextPending);
+  }
+
+  const undoRef = useRef(handleUndoPoint);
+  undoRef.current = handleUndoPoint;
+  // ctrl+z in the batch check: the shown file's last move
+  const undoCorrectionRef = useRef(null);
+  useEffect(() => {
+    function onKeyDown(event) {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.key.toLowerCase() !== "z") return;
+      const tag = event.target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || event.target?.isContentEditable) return; // the text fields keep their own undo
+      if (activeTab === "batch") {
+        if (undoCorrectionRef.current?.()) event.preventDefault();
+        return;
+      }
+      if (activeTab !== "define" || !pendingRef.current || pendingRef.current.pointIds.length === 0) return;
+      event.preventDefault();
+      undoRef.current();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTab]);
+
   // token-guarded against out-of-order responses (same reasoning
   // Viewer.jsx's own showTemplateOverlay call uses) - a fast drag gesture
   // can fire several of these before the first one's response returns;
   // only the LATEST is ever applied.
-  async function handleDrag(pointId, point) {
-    setPoints((prev) => ({ ...prev, [pointId]: point }));
-    const affected = measurements.filter((m) => m.pointIds.includes(pointId));
+  function handleDrag(pointId, point) {
+    // a point of an Asymmetry outline stays on its half: dragged across the
+    // midline it stops at the last position on that half
+    const pendingNow = pendingRef.current;
+    const sides = measurementsRef.current
+      .filter((m) => m.type === "asymmetry" && m.pointIds.includes(pointId))
+      .map((m) => m.side);
+    if (pendingNow?.type === "asymmetry" && pendingNow.pointIds.includes(pointId)) sides.push(pendingNow.side);
+    if (sides.some((side) => !onSide(point, side))) return;
+    commitPoints({ ...pointsRef.current, [pointId]: point });
+    dragQueueRef.current(pointId, pointId);
+  }
+
+  // the outline/fill and values that depend on a dragged point - of the
+  // measurement still being composed as well as of confirmed ones - from
+  // the latest point positions
+  async function refreshAfterDrag(pointId) {
+    const nextPoints = pointsRef.current;
+    const pending = pendingRef.current;
+    if (pending?.pointIds.includes(pointId)) await previewPending(nextPoints, pending);
+    const affected = measurementsRef.current.filter((m) => m.pointIds.includes(pointId));
     if (affected.length === 0 || !templateId) return;
     const affectedIds = affected.map((m) => m.id);
     const token = ++dragTokenRef.current;
     try {
-      const nextPoints = { ...points, [pointId]: point };
       const { values, valueErrors, renderPaths, renderFaces } = await previewFacialMeasurements(templateId, nextPoints, affected);
       if (token !== dragTokenRef.current) return;
       setMeasurementValues((prev) => ({ ...prev, ...values }));
@@ -213,44 +344,122 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
       if (token === dragTokenRef.current) setTemplateStatus(`update failed: ${err.message}`);
     }
   }
+  dragPreviewRef.current = refreshAfterDrag;
+
 
   function handleStartType(type) {
-    setPendingMeasurement({ type, pointIds: [] });
+    commitPending({ type, pointIds: [], ...(type === "asymmetry" ? { side: "right" } : {}) });
     setPendingRenderPath(null);
     setPendingRenderFaces(null);
   }
 
+  // removes the points of the measurement being composed, except ones
+  // another measurement also uses
+  function dropPendingPoints() {
+    const pending = pendingRef.current;
+    if (!pending || pending.pointIds.length === 0) return;
+    const used = new Set(measurementsRef.current.flatMap((m) => m.pointIds));
+    const next = { ...pointsRef.current };
+    for (const id of pending.pointIds) if (!used.has(id)) delete next[id];
+    commitPoints(next);
+  }
+
   function handleCancelPending() {
-    if (pendingMeasurement) {
-      const idsToRemove = pendingMeasurement.pointIds;
-      setPoints((prev) => {
-        const next = { ...prev };
-        for (const id of idsToRemove) delete next[id];
-        return next;
-      });
+    const editing = pendingRef.current?.editing;
+    dropPendingPoints();
+    if (editing) {
+      // back to the measurement as it was before editing it
+      commitPoints({ ...pointsRef.current, ...editing.points });
+      const restored = [...measurementsRef.current];
+      restored.splice(editing.index, 0, editing.measurement);
+      measurementsRef.current = restored;
+      setMeasurements(restored);
+      if (Object.keys(editing.points).length > 0) {
+        previewFacialMeasurements(templateId, pointsRef.current, restored.filter((m) => m.pointIds.some((pid) => pid in editing.points)))
+          .then(({ values, valueErrors, renderPaths, renderFaces }) => {
+            setMeasurementValues((prev) => ({ ...prev, ...values }));
+            setMeasurementValueErrors((prev) => ({ ...prev, ...valueErrors }));
+            setMeasurementRenderPaths((prev) => ({ ...prev, ...renderPaths }));
+            setMeasurementRenderFaces((prev) => ({ ...prev, ...renderFaces }));
+          })
+          .catch(() => {});
+      }
     }
-    setPendingMeasurement(null);
+    commitPending(null);
+    ++areaPreviewTokenRef.current;
+    setPendingRenderPath(null);
+    setPendingRenderFaces(null);
+  }
+
+  // a confirmed measurement back into the form: its points can be moved,
+  // taken back and added to, its name changed; "save changes" puts it back
+  // in its place in the list, cancel puts back the measurement as it was
+  function handleEditMeasurement(id) {
+    if (pendingRef.current) handleCancelPending();
+    const list = measurementsRef.current;
+    const index = list.findIndex((m) => m.id === id);
+    if (index < 0) return;
+    const measurement = list[index];
+    const snapshot = {};
+    for (const pid of measurement.pointIds) if (pointsRef.current[pid]) snapshot[pid] = pointsRef.current[pid];
+    const remaining = list.filter((m) => m.id !== id);
+    measurementsRef.current = remaining;
+    setMeasurements(remaining);
+    commitPending({
+      type: measurement.type,
+      pointIds: [...measurement.pointIds],
+      ...(measurement.type === "asymmetry" ? { side: measurement.side } : {}),
+      editing: { measurement, index, points: snapshot },
+    });
+    ++areaPreviewTokenRef.current;
+    setPendingRenderPath(measurementRenderPaths[id] ?? null);
+    setPendingRenderFaces(measurementRenderFaces[id] ?? null);
+  }
+
+  // switching halves starts the outline over - points on the other half
+  // can't be part of it
+  function handleSideChange(side) {
+    const pending = pendingRef.current;
+    if (!pending || pending.side === side) return;
+    dropPendingPoints();
+    commitPending({ ...pending, side, pointIds: [] });
+    ++areaPreviewTokenRef.current;
     setPendingRenderPath(null);
     setPendingRenderFaces(null);
   }
 
   async function handleConfirmMeasurement({ name, abbreviation, geodesic }) {
     if (!pendingMeasurement || !templateId) return;
+    const editing = pendingMeasurement.editing;
     const def = {
-      id: crypto.randomUUID(),
+      id: editing ? editing.measurement.id : crypto.randomUUID(),
       name,
       abbreviation,
       type: pendingMeasurement.type,
       pointIds: pendingMeasurement.pointIds,
       geodesic: pendingMeasurement.type === "linear" ? geodesic : false,
-      color: colorForMeasurement(measurements.length),
+      color: editing ? editing.measurement.color : colorForMeasurement(measurements.length),
+      ...(pendingMeasurement.type === "asymmetry" ? { side: pendingMeasurement.side } : {}),
     };
-    setMeasurements((prev) => [...prev, def]);
-    setPendingMeasurement(null);
+    // an edited measurement's points that it no longer uses (taken back,
+    // or the outline started over) go, unless another one uses them
+    if (editing) {
+      const used = new Set([...measurementsRef.current.flatMap((m) => m.pointIds), ...def.pointIds]);
+      const next = { ...pointsRef.current };
+      for (const pid of editing.measurement.pointIds) if (!used.has(pid)) delete next[pid];
+      commitPoints(next);
+    }
+    const nextList = [...measurementsRef.current];
+    if (editing) nextList.splice(editing.index, 0, def);
+    else nextList.push(def);
+    measurementsRef.current = nextList;
+    setMeasurements(nextList);
+    commitPending(null);
+    ++areaPreviewTokenRef.current;
     setPendingRenderPath(null);
     setPendingRenderFaces(null);
     try {
-      const { values, valueErrors, renderPaths, renderFaces } = await previewFacialMeasurements(templateId, points, [def]);
+      const { values, valueErrors, renderPaths, renderFaces } = await previewFacialMeasurements(templateId, pointsRef.current, [def]);
       setMeasurementValues((prev) => ({ ...prev, ...values }));
       setMeasurementValueErrors((prev) => ({ ...prev, ...valueErrors }));
       setMeasurementRenderPaths((prev) => ({ ...prev, ...renderPaths }));
@@ -309,18 +518,31 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
   useEffect(() => {
     if (!defineViewerRef.current) return;
     const displayMeasurements = pendingMeasurement
-      ? [...measurements, { id: null, pointIds: pendingMeasurement.pointIds, type: pendingMeasurement.type, color: colorForMeasurement(measurements.length) }]
+      ? [
+          ...measurements,
+          {
+            id: null,
+            pointIds: pendingMeasurement.pointIds,
+            type: pendingMeasurement.type,
+            side: pendingMeasurement.side,
+            color: pendingMeasurement.editing?.measurement.color ?? colorForMeasurement(measurements.length),
+          },
+        ]
       : measurements;
     const segments = displayMeasurements
       .map((m) => ({
         type: m.type,
         color: colorToThreeHex(m.color),
+        side: m.side ?? null,
         rawPoints: m.pointIds.map((pid) => points[pid]).filter(Boolean),
         renderPath: m.id === null ? pendingRenderPath : measurementRenderPaths[m.id],
         renderFaces: m.id === null ? pendingRenderFaces : measurementRenderFaces[m.id],
       }))
       .filter((seg) => seg.rawPoints.length >= 2);
-    defineViewerRef.current.showFacialMeasurementLines(segments);
+    // while an asymmetry outline is being placed, the other half of the
+    // face is greyed out and see-through, with the midplane between them
+    const highlightSide = pendingMeasurement?.type === "asymmetry" ? pendingMeasurement.side : null;
+    defineViewerRef.current.showFacialMeasurementLines(segments, { highlightSide });
   }, [measurements, points, pendingMeasurement, measurementRenderPaths, measurementRenderFaces, pendingRenderPath, pendingRenderFaces]);
 
   // batch-review connecting lines - same reasoning, driven by the active
@@ -344,6 +566,86 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
     batchViewerRef.current.showFacialMeasurementLines(segments);
   }, [measurements, batchResults, activeFileIndex]);
 
+  // the measurement list as a file of its own (see lib/definitions.js) -
+  // what was measured, reproducibly, and a starting point to extend or trim
+  function handleSaveList() {
+    if (measurements.length === 0) return;
+    downloadJson(definitionsToFile({ templateSource, points, measurements }), "facial_measurement_definitions.json");
+    setListStatus(`saved ${measurements.length} measurement${measurements.length === 1 ? "" : "s"}`);
+  }
+
+  // a clean start on the same template: every measurement and point gone
+  function handleRemoveAllMeasurements() {
+    const count = measurementsRef.current.length + (pendingRef.current?.editing ? 1 : 0);
+    if (count > 0 && !window.confirm(`remove all ${count} measurement${count === 1 ? "" : "s"} and their points?`)) return;
+    handleCancelPending();
+    commitPoints({});
+    nextPointIndexRef.current = 1;
+    measurementsRef.current = [];
+    setMeasurements([]);
+    setFileCorrections({});
+    setMeasurementValues({});
+    setMeasurementValueErrors({});
+    setMeasurementRenderPaths({});
+    setMeasurementRenderFaces({});
+    // a batch run with them no longer matches
+    setBatchId(null);
+    setBatchResults([]);
+    setActiveFileIndex(0);
+    setListStatus(count > 0 ? `removed ${count} measurement${count === 1 ? "" : "s"}` : "");
+  }
+
+  async function handleLoadList(text, filename) {
+    let loaded;
+    try {
+      loaded = definitionsFromFile(text);
+    } catch (err) {
+      setListStatus(`couldn't load ${filename}: ${err.message}`);
+      return;
+    }
+    if (
+      measurements.length > 0 &&
+      !window.confirm(`replace the ${measurements.length} measurement(s) defined now with the ${loaded.measurements.length} in ${filename}?`)
+    ) {
+      return;
+    }
+    handleCancelPending();
+    commitPoints(loaded.points);
+    nextPointIndexRef.current = maxPointIndex(loaded.points) + 1;
+    setMeasurements(loaded.measurements);
+    setFileCorrections(loaded.corrections);
+    setMeasurementValues({});
+    setMeasurementValueErrors({});
+    setMeasurementRenderPaths({});
+    setMeasurementRenderFaces({});
+    // a batch run with the old list no longer matches it
+    setBatchId(null);
+    setBatchResults([]);
+    setActiveFileIndex(0);
+    const templateNote =
+      loaded.template === "custom" && templateSource !== "custom"
+        ? " (it was made on a custom template - load that template for the points to land where they were placed)"
+        : "";
+    const correctedFiles = Object.keys(loaded.corrections).length;
+    const correctionNote =
+      correctedFiles > 0
+        ? `, with corrected points for ${correctedFiles} file${correctedFiles === 1 ? "" : "s"} (used for files of the same name in the next batch)`
+        : "";
+    setListStatus(
+      `loaded ${loaded.measurements.length} measurement${loaded.measurements.length === 1 ? "" : "s"} from ${filename}${correctionNote}${templateNote}`,
+    );
+    if (!templateId || loaded.measurements.length === 0) return;
+    try {
+      const { values, valueErrors, renderPaths, renderFaces } = await previewFacialMeasurements(templateId, loaded.points, loaded.measurements);
+      setMeasurementValues(values);
+      setMeasurementValueErrors(valueErrors);
+      setMeasurementRenderPaths(renderPaths);
+      setMeasurementRenderFaces(renderFaces);
+    } catch (err) {
+      setTemplateStatus(`loaded, but couldn't compute the values: ${err.message}`);
+    }
+  }
+
   async function handlePathsPicked(paths, errorMsg) {
     if (errorMsg) {
       setBatchPickStatus(errorMsg);
@@ -352,7 +654,9 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
     if (!paths || paths.length === 0 || !templateId) return;
     setBatchPickStatus(`processing ${paths.length} mesh${paths.length === 1 ? "" : "es"}...`);
     try {
-      const { batchId: newBatchId, results } = await startFacialBatch(templateId, paths, points, measurements);
+      const { batchId: newBatchId, results } = await startFacialBatch(templateId, paths, points, measurements, fileCorrections);
+      batchOriginalPointsRef.current = Object.fromEntries(results.map((r) => [r.filename, { ...(r.landmarkPoints ?? {}) }]));
+      commitCorrectionHistory({});
       setBatchId(newBatchId);
       setBatchResults(results);
       setActiveFileIndex(0);
@@ -362,9 +666,57 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
     }
   }
 
-  async function handleCorrect(filename, pointId, point) {
+  // a batch mesh's point dragged in review: the marker follows at once,
+  // the server's outline and values follow through the correction queue
+  // (latest position only, replies in order)
+  // (start: the first move of a drag - where the point was goes on the
+  // file's undo history)
+  function handleCorrect(filename, pointId, point, { start = false } = {}) {
+    if (start) {
+      const before = batchResultsRef.current.find((r) => r.filename === filename)?.landmarkPoints?.[pointId];
+      if (before) {
+        const history = correctionHistoryRef.current;
+        commitCorrectionHistory({ ...history, [filename]: [...(history[filename] ?? []), { pointId, point: before }] });
+      }
+    }
+    movePoint(filename, pointId, point);
+  }
+
+  function movePoint(filename, pointId, point) {
+    setBatchResults((prev) =>
+      prev.map((r) => (r.filename === filename ? { ...r, landmarkPoints: { ...r.landmarkPoints, [pointId]: point } } : r)),
+    );
+    correctionQueueRef.current(`${filename}|${pointId}`, { batchId, filename, pointId, point });
+  }
+
+  function commitCorrectionHistory(next) {
+    correctionHistoryRef.current = next;
+    setCorrectionHistory(next);
+  }
+
+  // the file's last move taken back (button, ctrl+z in the batch check)
+  function handleUndoCorrection(filename) {
+    const steps = correctionHistoryRef.current[filename] ?? [];
+    if (steps.length === 0) return;
+    const { pointId, point } = steps[steps.length - 1];
+    commitCorrectionHistory({ ...correctionHistoryRef.current, [filename]: steps.slice(0, -1) });
+    movePoint(filename, pointId, point);
+  }
+
+  // every point of the file back where the batch put it
+  function handleResetCorrections(filename) {
+    const original = batchOriginalPointsRef.current[filename] ?? {};
+    const current = batchResultsRef.current.find((r) => r.filename === filename)?.landmarkPoints ?? {};
+    for (const [pid, p] of Object.entries(original)) {
+      const now = current[pid];
+      if (now && (now.x !== p.x || now.y !== p.y || now.z !== p.z)) movePoint(filename, pid, p);
+    }
+    commitCorrectionHistory({ ...correctionHistoryRef.current, [filename]: [] });
+  }
+
+  async function sendCorrection({ batchId: forBatch, filename, pointId, point }) {
     try {
-      const { values, valueErrors, renderPaths, renderFaces } = await correctFacialLandmark(batchId, filename, pointId, point);
+      const { values, valueErrors, renderPaths, renderFaces } = await correctFacialLandmark(forBatch, filename, pointId, point);
       const affectedIds = Object.keys(values);
       setBatchResults((prev) =>
         prev.map((r) => {
@@ -376,7 +728,6 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
           }
           return {
             ...r,
-            landmarkPoints: { ...r.landmarkPoints, [pointId]: point },
             values: { ...r.values, ...values },
             valueErrors: nextValueErrors,
             renderPaths: mergeRenderGeometry(r.renderPaths ?? {}, affectedIds, renderPaths),
@@ -388,6 +739,15 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
       setBatchPickStatus(`correction failed: ${err.message}`);
     }
   }
+  correctionRef.current = sendCorrection;
+  batchResultsRef.current = batchResults;
+  undoCorrectionRef.current = () => {
+    const filename = batchResults[activeFileIndex]?.filename;
+    if (!filename || (correctionHistoryRef.current[filename] ?? []).length === 0) return false;
+    handleUndoCorrection(filename);
+    return true;
+  };
+
 
   const landmarkColorByPoint = {};
   for (const m of measurements) {
@@ -432,11 +792,18 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
             measurementValueErrors={measurementValueErrors}
             pendingMeasurement={pendingMeasurement}
             onStartType={handleStartType}
+            onSideChange={handleSideChange}
+            onUndoPoint={handleUndoPoint}
             onConfirmMeasurement={handleConfirmMeasurement}
             onCancelPending={handleCancelPending}
             onRemoveMeasurement={handleRemoveMeasurement}
+            onEditMeasurement={handleEditMeasurement}
             canProceedToBatch={measurements.length > 0}
             onProceedToBatch={() => setActiveTab("batch")}
+            onSaveList={handleSaveList}
+            onLoadList={handleLoadList}
+            onRemoveAll={handleRemoveAllMeasurements}
+            listStatus={listStatus}
           />
         </div>
         <div style={{ display: activeTab === "batch" ? undefined : "none" }}>
@@ -451,8 +818,17 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
                 onActiveIndexChange={setActiveFileIndex}
                 measurements={measurements}
                 onCorrect={handleCorrect}
+                undoCount={(correctionHistory[batchResults[activeFileIndex]?.filename] ?? []).length}
+                movedCount={countMoved(batchOriginalPointsRef.current[batchResults[activeFileIndex]?.filename], batchResults[activeFileIndex]?.landmarkPoints)}
+                onUndoCorrection={handleUndoCorrection}
+                onResetCorrections={handleResetCorrections}
               />
-              <ExportPanel batchId={batchId} resultCount={batchResults.length} okCount={okCount} />
+              <ExportPanel
+                batchId={batchId}
+                resultCount={batchResults.length}
+                okCount={okCount}
+                hasAsymmetry={measurements.some((m) => m.type === "asymmetry")}
+              />
             </>
           ) : (
             <BatchPicker onPathsPicked={handlePathsPicked} status={batchPickStatus} />
@@ -461,4 +837,13 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
       </div>
     </div>
   );
+}
+
+// how many of a file's points are elsewhere than where the batch put them
+function countMoved(original, current) {
+  if (!original || !current) return 0;
+  return Object.entries(original).filter(([pid, p]) => {
+    const now = current[pid];
+    return now && (now.x !== p.x || now.y !== p.y || now.z !== p.z);
+  }).length;
 }

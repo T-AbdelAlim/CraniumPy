@@ -1,0 +1,197 @@
+"""figures for the Facial Anthropometrics export: one front view per mesh -
+clean, with its measurements drawn on, with its asymmetry heatmap, or both -
+and overview sheets of up to 4x4 of them. every heatmap of a batch is drawn
+on one colour range (the batch's own, or one set for the export), so the
+overview sheets carry a single colour bar.
+
+the mesh is drawn shaded (a light from the front, slightly above and to the
+side) in the viewer's own mesh colour, triangles painted back to front by
+depth (+z is anterior on the registered face). the measurement overlays are
+the same geometry the review shows (a batch result's landmark points,
+render paths and render faces), so a figure shows exactly what was
+reviewed. no text on the single figures, apart from the heatmap's mm scale.
+"""
+
+from __future__ import annotations
+
+import io
+import math
+
+import numpy as np
+import trimesh
+from matplotlib import colormaps
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.cm import ScalarMappable
+from matplotlib.collections import PolyCollection
+from matplotlib.colors import Normalize, TwoSlopeNorm, to_rgb
+from matplotlib.figure import Figure
+from matplotlib.image import imread
+
+FIGURE_KINDS = ("measurements", "heatmap", "both", "clean")
+
+MESH_COLOR = np.array(to_rgb("#e8d9c0"))  # the viewer's own mesh colour (three/meshDisplay.js)
+BACKGROUND = "white"
+LIGHT = np.array([-0.35, 0.45, 1.0]) / np.linalg.norm([-0.35, 0.45, 1.0])
+AMBIENT = 0.38
+FILL_ALPHA = 0.32
+FIGURE_SIZE_IN = (5.0, 6.0)
+FIGURE_DPI = 200
+OVERVIEW_GRID = 4  # at most 4 x 4 figures per overview sheet
+OVERVIEW_TILE_DPI = 110
+
+
+def _shaded_face_colors(mesh: trimesh.Trimesh, vertex_rgb: np.ndarray) -> np.ndarray:
+    """(F, 3) colour per face: the mean of its corners' colours, lit by
+    LIGHT (two-sided, so the winding of the faces doesn't matter)."""
+    faces = np.asarray(mesh.faces)
+    normals = np.asarray(mesh.face_normals)
+    light = AMBIENT + (1.0 - AMBIENT) * np.abs(normals @ LIGHT)
+    return np.clip(vertex_rgb[faces].mean(axis=1) * light[:, None], 0.0, 1.0)
+
+
+def heatmap_norm(vrange: tuple[float, float]) -> Normalize:
+    """the colour scale of a (low, high) mm range: white at 0 whenever the
+    range spans it (blue below, red above, each side stretched to its own
+    end), a plain linear scale otherwise."""
+    low, high = vrange
+    if low < 0 < high:
+        return TwoSlopeNorm(0.0, low, high)
+    return Normalize(low, high)
+
+
+def _heatmap_vertex_colors(heatmap: np.ndarray, vrange: tuple[float, float]) -> np.ndarray:
+    """the asymmetry heatmap on the mesh colour: the same blue-white-red
+    scale as the viewer; the zeroed half (see craniumpy_core.asymmetry)
+    keeps the plain mesh colour."""
+    rgb = colormaps["bwr"](heatmap_norm(vrange)(np.clip(heatmap, *vrange)))[:, :3]
+    rgb[heatmap == 0] = MESH_COLOR
+    return rgb
+
+
+def _measurement_overlays(ax, measurements, result) -> None:
+    """lines, outlines, fills and points of each measurement, in its own
+    colour, from a batch result's review geometry."""
+    points = result.landmark_points
+    color_of_point: dict[str, str] = {}
+    for m in measurements:
+        color = m.color or "#4ade80"
+        raw = [points[pid] for pid in m.point_ids if pid in points]
+        for pid in m.point_ids:
+            color_of_point.setdefault(pid, color)
+        path = result.render_paths.get(m.id)
+        faces = result.render_faces.get(m.id)
+        if m.type in ("area", "asymmetry"):
+            if faces:
+                tris = np.asarray(faces, dtype=float).reshape(-1, 3, 3)
+                ax.add_collection(
+                    PolyCollection(tris[:, :, :2], facecolors=to_rgb(color), edgecolors="none", alpha=FILL_ALPHA, zorder=4)
+                )
+            outline = path or raw
+            if len(outline) >= 3:
+                xy = np.array([[p.x, p.y] for p in outline] + [[outline[0].x, outline[0].y]])
+                ax.plot(xy[:, 0], xy[:, 1], color=color, linewidth=1.4, zorder=5, solid_capstyle="round")
+            continue
+        line = path or raw
+        if len(line) >= 2:
+            if m.type == "angular" and len(raw) == 3:
+                line = raw
+            xy = np.array([[p.x, p.y] for p in line])
+            ax.plot(xy[:, 0], xy[:, 1], color=color, linewidth=1.4, zorder=5, solid_capstyle="round")
+    for pid, color in color_of_point.items():
+        p = points.get(pid)
+        if p is not None:
+            ax.scatter([p.x], [p.y], s=22, color=color, edgecolors="white", linewidths=0.8, zorder=6)
+
+
+def face_figure_png(
+    mesh: trimesh.Trimesh,
+    kind: str,
+    *,
+    measurements=(),
+    result=None,
+    heatmap: np.ndarray | None = None,
+    vrange: tuple[float, float] | None = None,
+    colorbar: bool = True,
+    dpi: int = FIGURE_DPI,
+) -> bytes:
+    """one front-view figure of a mesh. kind is one of FIGURE_KINDS;
+    "heatmap" and "both" need heatmap and vrange, the (low, high) mm colour
+    range (one for a whole export, so the figures compare), "measurements"
+    and "both" need the measurements and the batch result they were
+    reviewed in. colorbar=False leaves the heatmap's scale off (an overview
+    tile - the sheet has one for all)."""
+    if kind not in FIGURE_KINDS:
+        raise ValueError(f"unknown figure kind {kind!r}")
+    with_heatmap = kind in ("heatmap", "both") and heatmap is not None and vrange is not None and vrange[1] > vrange[0]
+    show_bar = with_heatmap and colorbar
+    vertices = np.asarray(mesh.vertices)
+    faces = np.asarray(mesh.faces)
+    vertex_rgb = _heatmap_vertex_colors(np.asarray(heatmap), vrange) if with_heatmap else np.tile(MESH_COLOR, (len(vertices), 1))
+    colors = _shaded_face_colors(mesh, vertex_rgb)
+    order = np.argsort(vertices[faces, 2].mean(axis=1))  # back to front
+
+    fig = Figure(figsize=FIGURE_SIZE_IN, dpi=dpi, facecolor=BACKGROUND)
+    canvas = FigureCanvasAgg(fig)
+    ax = fig.add_axes((0.02, 0.02, 0.80 if show_bar else 0.96, 0.96))
+    ax.set_axis_off()
+    ax.add_collection(
+        PolyCollection(
+            vertices[faces[order]][:, :, :2],
+            facecolors=colors[order],
+            edgecolors=colors[order],
+            linewidths=0.25,
+            antialiased=False,
+            zorder=1,
+        )
+    )
+    if kind in ("measurements", "both") and result is not None:
+        _measurement_overlays(ax, measurements, result)
+
+    lo, hi = vertices[:, :2].min(axis=0), vertices[:, :2].max(axis=0)
+    margin = 0.04 * float(max(hi - lo))
+    ax.set_xlim(lo[0] - margin, hi[0] + margin)
+    ax.set_ylim(lo[1] - margin, hi[1] + margin)
+    ax.set_aspect("equal")
+
+    if show_bar:
+        _colorbar(fig, fig.add_axes((0.86, 0.25, 0.03, 0.5)), vrange, fontsize=8)
+
+    buf = io.BytesIO()
+    canvas.print_png(buf)
+    return buf.getvalue()
+
+
+def _colorbar(fig, cax, vrange: tuple[float, float], fontsize: int) -> None:
+    bar = fig.colorbar(ScalarMappable(norm=heatmap_norm(vrange), cmap="bwr"), cax=cax)
+    bar.set_label("mm", fontsize=fontsize)
+    bar.ax.tick_params(labelsize=fontsize - 1)
+
+
+def overview_pngs(figures: list[tuple[str, bytes]], vrange: tuple[float, float] | None = None) -> list[bytes]:
+    """overview sheets of the given (label, png) figures - tiles without a
+    colour bar of their own - at most OVERVIEW_GRID x OVERVIEW_GRID per
+    sheet, each figure labelled. with a vrange, one colour bar for the
+    whole sheet on its right."""
+    per_sheet = OVERVIEW_GRID * OVERVIEW_GRID
+    sheets = []
+    for start in range(0, len(figures), per_sheet):
+        chunk = figures[start : start + per_sheet]
+        cols = min(OVERVIEW_GRID, len(chunk))
+        rows = math.ceil(len(chunk) / cols)
+        bar_in = 0.9 if vrange else 0.0
+        width = 2.6 * cols + bar_in
+        fig = Figure(figsize=(width, 3.3 * rows), dpi=150, facecolor=BACKGROUND)
+        canvas = FigureCanvasAgg(fig)
+        grid = fig.add_gridspec(rows, cols, left=0.01, right=1.0 - (bar_in + 0.05) / width, top=0.96, bottom=0.01, wspace=0.03, hspace=0.12)
+        for i, (label, png) in enumerate(chunk):
+            ax = fig.add_subplot(grid[i // cols, i % cols])
+            ax.imshow(imread(io.BytesIO(png), format="png"))
+            ax.set_title(label, fontsize=8)
+            ax.set_axis_off()
+        if vrange:
+            left = 1.0 - (bar_in - 0.15) / width
+            _colorbar(fig, fig.add_axes((left, 0.3, 0.18 / width, 0.4)), vrange, fontsize=9)
+        buf = io.BytesIO()
+        canvas.print_png(buf)
+        sheets.append(buf.getvalue())
+    return sheets

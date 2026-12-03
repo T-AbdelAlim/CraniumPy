@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import Viewer from "../../components/Viewer.jsx";
 import MeasurementForm from "./MeasurementForm.jsx";
 import MeasurementLegend from "./MeasurementLegend.jsx";
@@ -23,12 +24,27 @@ export default function DefinePanel({
   measurementValueErrors,
   pendingMeasurement,
   onStartType,
+  onSideChange,
+  onUndoPoint,
   onConfirmMeasurement,
   onCancelPending,
   onRemoveMeasurement,
+  onEditMeasurement,
   canProceedToBatch,
   onProceedToBatch,
+  onSaveList,
+  onLoadList,
+  onRemoveAll,
+  listStatus,
 }) {
+  const listInputRef = useRef(null);
+
+  async function handleListFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = ""; // the same file can be picked again
+    if (file) onLoadList(await file.text(), file.name);
+  }
+
   async function handleChooseCustomTemplate() {
     if (!isDesktopApp()) return; // browser custom-template upload isn't wired yet - desktop-only for now, same scope as this app's other custom-template flows
     const paths = await pickFileNative(false, (msg) => onLoadCustomTemplate(null, msg));
@@ -58,15 +74,20 @@ export default function DefinePanel({
       <div className="facial-define-layout">
         <div className="facial-define-viewer">
           <Viewer ref={viewerRef} wireframe={false} textureEnabled={false} landmarks={points} landmarkColors={landmarkColorByPoint} onPick={onPick} onDrag={onDrag} />
-          <p className="hint facial-define-hint">ctrl-click to place a point, alt-drag to move one.</p>
+          <p className="hint facial-define-hint">ctrl-click to place a point, alt-drag to move one, ctrl+z to take the last one back.</p>
         </div>
         <div className="facial-define-sidebar">
           <MeasurementForm
+            key={pendingMeasurement?.editing ? `edit-${pendingMeasurement.editing.measurement.id}` : "new"}
+            editing={pendingMeasurement?.editing?.measurement ?? null}
             pendingType={pendingMeasurement?.type ?? null}
             pendingPointCount={pendingMeasurement?.pointIds.length ?? 0}
+            pendingSide={pendingMeasurement?.side ?? null}
             existingNames={measurements.map((m) => m.name)}
             existingAbbreviations={measurements.map((m) => m.abbreviation)}
             onStartType={onStartType}
+            onSideChange={onSideChange}
+            onUndoPoint={onUndoPoint}
             onConfirm={onConfirmMeasurement}
             onCancel={onCancelPending}
           />
@@ -75,7 +96,26 @@ export default function DefinePanel({
             values={measurementValues}
             valueErrors={measurementValueErrors}
             onRemove={onRemoveMeasurement}
+            onEdit={onEditMeasurement}
           />
+          <div className="facial-list-io">
+            <button type="button" className="button-subtle" onClick={onSaveList} disabled={measurements.length === 0}>
+              save measurement definitions...
+            </button>
+            <button type="button" className="button-subtle" onClick={() => listInputRef.current?.click()}>
+              load measurement definitions...
+            </button>
+            <button
+              type="button"
+              className="button-subtle"
+              onClick={onRemoveAll}
+              disabled={measurements.length === 0 && !pendingMeasurement}
+            >
+              remove all measurements
+            </button>
+            <input ref={listInputRef} type="file" accept=".json,application/json" hidden onChange={handleListFile} />
+          </div>
+          {listStatus && <p className="hint">{listStatus}</p>}
           <button type="button" onClick={onProceedToBatch} disabled={!canProceedToBatch}>
             continue to batch extraction
           </button>

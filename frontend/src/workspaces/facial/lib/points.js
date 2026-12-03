@@ -70,8 +70,29 @@ export function colorToThreeHex(hex) {
   return parseInt(hex.replace("#", ""), 16);
 }
 
-export const MEASUREMENT_TYPE_LABELS = { linear: "Linear", angular: "Angular", area: "Surface Area" };
-export const MEASUREMENT_TYPE_UNITS = { linear: "mm", angular: "deg", area: "mm²" };
+export const MEASUREMENT_TYPE_LABELS = { linear: "Linear", angular: "Angular", area: "Surface Area", asymmetry: "Asymmetry" };
+export const MEASUREMENT_TYPE_UNITS = { linear: "mm", angular: "deg", area: "mm²", asymmetry: "mm" };
+export const SIDE_LABELS = { right: "patient's right", left: "patient's left" };
+
+// types whose value comes from a region the points enclose - drawn as a
+// closed outline with the enclosed surface filled in
+export function isRegionType(type) {
+  return type === "area" || type === "asymmetry";
+}
+
+// the most points a type takes (Infinity: as many as the user likes)
+export function maxPointCount(type) {
+  if (type === "linear") return 2;
+  if (type === "angular") return 3;
+  return Infinity;
+}
+
+// is a (snapped) point on the chosen half of the face? the patient's right
+// is x < 0 on the registered face template (see
+// craniumpy_core.facial_measurements.half_vertex_mask)
+export function onSide(point, side) {
+  return side === "right" ? point.x < 0 : point.x > 0;
+}
 
 // exact/min point count per type - MeasurementForm.jsx's own "Confirm"
 // gate; the backend re-validates the same rule (see
@@ -80,7 +101,7 @@ export const MEASUREMENT_TYPE_UNITS = { linear: "mm", angular: "deg", area: "mm�
 export function pointCountValid(type, count) {
   if (type === "linear") return count === 2;
   if (type === "angular") return count === 3;
-  if (type === "area") return count >= 3;
+  if (isRegionType(type)) return count >= 3;
   return false;
 }
 
@@ -105,5 +126,6 @@ export function pointCountHint(type) {
   if (type === "linear") return "exactly 2 points";
   if (type === "angular") return "exactly 3 points";
   if (type === "area") return "3 or more points, forming a closed boundary";
+  if (type === "asymmetry") return "3 or more points around the region, on the highlighted half";
   return "";
 }

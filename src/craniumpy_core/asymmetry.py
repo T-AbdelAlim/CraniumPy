@@ -99,12 +99,11 @@ def outer_border_fade(mesh: trimesh.Trimesh, fade_mm: float = EDGE_FADE_MM) -> n
     return t * t * (3.0 - 2.0 * t)
 
 
-def calculate_asymmetry(mesh: trimesh.Trimesh, half_face: str = "left") -> AsymmetryResult:
-    """mirrors the mesh, ICP-aligns the mirror back onto the original, then for
-    each original vertex compares its distance from center to the closest
-    point on the aligned mirror. gives back both a full heatmap and a single
-    number (see module docstring for which half each one is actually showing).
-    """
+def _closest_on_aligned_mirror(mesh: trimesh.Trimesh) -> tuple[np.ndarray, np.ndarray]:
+    """mirrors the mesh, ICP-aligns the mirror back onto the original and
+    gives back (original points, closest point on the aligned mirror for
+    each) - the shared first half of calculate_asymmetry and
+    mirror_point_distances."""
     mirrored = mirror_mesh(mesh)
 
     mesh_proxy = resample_mesh(mesh, n_vertices=_ICP_PROXY_VERTICES)
@@ -115,7 +114,41 @@ def calculate_asymmetry(mesh: trimesh.Trimesh, half_face: str = "left") -> Asymm
 
     original_points = np.asarray(mesh.vertices)
     closest_points, _, _ = trimesh.proximity.closest_point(aligned_mirror, original_points)
+    return original_points, closest_points
 
+
+def mirror_point_distances(mesh: trimesh.Trimesh) -> np.ndarray:
+    """per vertex, the distance (mm) to the closest point on the aligned
+    mirror - the same per-point distances the asymmetry index averages over
+    a half of the face. the Facial Anthropometrics workspace's own
+    "asymmetry" measurement averages them over a region the user outlines
+    (see facial_measurements.smooth_region_asymmetry)."""
+    original_points, closest_points = _closest_on_aligned_mirror(mesh)
+    return np.linalg.norm(original_points - closest_points, axis=1)
+
+
+def calculate_asymmetry(mesh: trimesh.Trimesh, half_face: str = "left") -> AsymmetryResult:
+    """mirrors the mesh, ICP-aligns the mirror back onto the original, then for
+    each original vertex compares its distance from center to the closest
+    point on the aligned mirror. gives back both a full heatmap and a single
+    number (see module docstring for which half each one is actually showing).
+    """
+    original_points, closest_points = _closest_on_aligned_mirror(mesh)
+    return _asymmetry_from(mesh, original_points, closest_points, half_face)
+
+
+def mirror_analysis(mesh: trimesh.Trimesh, half_face: str = "left") -> tuple[AsymmetryResult, np.ndarray]:
+    """calculate_asymmetry and mirror_point_distances from one mirror fit -
+    for when both are needed for the same mesh (the Facial Anthropometrics
+    export: region values and heatmap figures)."""
+    original_points, closest_points = _closest_on_aligned_mirror(mesh)
+    distances = np.linalg.norm(original_points - closest_points, axis=1)
+    return _asymmetry_from(mesh, original_points, closest_points, half_face), distances
+
+
+def _asymmetry_from(
+    mesh: trimesh.Trimesh, original_points: np.ndarray, closest_points: np.ndarray, half_face: str
+) -> AsymmetryResult:
     center = original_points.mean(axis=0)
     center = np.array([center[0], 0.0, center[2]])
     distance_original = np.linalg.norm(original_points - center, axis=1)

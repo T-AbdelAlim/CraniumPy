@@ -27,27 +27,43 @@ one full mesh in memory at once.
 from __future__ import annotations
 
 import io
+import json
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
+
+import numpy as np
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from openpyxl import Workbook
-from openpyxl.styles import PatternFill
+from openpyxl.comments import Comment
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 from scipy.spatial import cKDTree
 
+from craniumpy_core import __version__
+from craniumpy_core.asymmetry import mirror_analysis, mirror_point_distances
+from craniumpy_core.batch_statistics import ALPHA, REFERENCES, ROBUST_THRESHOLD, ColumnTest, homogeneity_tests
 from craniumpy_core.cohort import _validate_same_topology
 from craniumpy_core.facial_measurements import (
     BoundaryTopology,
-    build_area_boundary,
+    build_smooth_boundary,
     build_topology,
     compute_measurement,
     geodesic_path_vertices,
     nearest_vertex_index,
+    OutlineTrace,
+    smooth_region,
+    smooth_region_area,
+    smooth_region_asymmetry,
+    trace_outline,
 )
 from craniumpy_core.io import load_mesh, mesh_to_glb
 from craniumpy_core.template_registry import load_shipped_template
-from api.routers.cohort import _EXPORT_HEADER_FILL, _EXPORT_HEADER_FONT, _sheet_name, _write_generic_sheet
+from api.facial_figures import OVERVIEW_TILE_DPI, face_figure_png, overview_pngs
+from api.results_bundle import heatmap_range, stem_from_filename
+from api.routers.cohort import _EXPORT_HEADER_FILL, _EXPORT_HEADER_FONT, _sanitize_filename, _sheet_name, _write_generic_sheet
 from api.schemas import (
     CohortExportSheet,
     FacialBatchFileResult,
@@ -55,6 +71,9 @@ from api.schemas import (
     FacialBatchStartRequest,
     FacialCorrectionRequest,
     FacialCorrectionResponse,
+    FacialExportFolderRequest,
+    FacialExportFolderResponse,
+    FacialHeatmapRangeResponse,
     FacialListMeshesRequest,
     FacialListMeshesResponse,
     FacialMeasurementDef,
@@ -71,7 +90,9 @@ _MESH_EXTENSIONS = {".ply", ".obj", ".stl"}
 
 router = APIRouter(prefix="/api/facial", tags=["facial"])
 
-_UNIT_BY_TYPE = {"linear": "mm", "angular": "deg", "area": "mm2"}
+_UNIT_BY_TYPE = {"linear": "mm", "angular": "deg", "area": "mm2", "asymmetry": "mm"}
+# measurement types whose value comes from an enclosed region of the mesh
+_REGION_TYPES = ("area", "asymmetry")
 
 # loaded templates - small (a handful at most, one per template the user's
 # actually opened this session), FIFO-evicted, same shape as cohort.py's
@@ -121,12 +142,22 @@ def _resolve_vertex_index(entry: dict, points: dict[str, LandmarkPoint], point_i
     return nearest_vertex_index(entry["mesh"], [point.x, point.y, point.z], kdtree=entry["kdtree"])
 
 
-def _get_or_build_boundary(template_id: str, entry: dict, point_ids: list[str], vertex_indices: list[int]) -> BoundaryTopology:
-    key = (template_id, tuple(point_ids), tuple(vertex_indices))
+def _build_boundary(m_type: str, mesh, topology, vertex_indices: list[int], kdtree=None) -> BoundaryTopology:
+    """both region types follow the smooth curve through the landmarks (see
+    facial_measurements.build_smooth_boundary) - this snapped loop only
+    says roughly where the region is; the value and the drawn outline come
+    from the curve itself (facial_measurements.smooth_region)."""
+    return build_smooth_boundary(mesh, topology, vertex_indices, kdtree=kdtree)
+
+
+def _get_or_build_boundary(
+    template_id: str, entry: dict, point_ids: list[str], vertex_indices: list[int], m_type: str = "area"
+) -> BoundaryTopology:
+    key = (template_id, m_type, tuple(point_ids), tuple(vertex_indices))
     cached = _boundary_cache.get(key)
     if cached is not None:
         return cached
-    boundary = build_area_boundary(entry["mesh"], entry["topology"], vertex_indices)
+    boundary = _build_boundary(m_type, entry["mesh"], entry["topology"], vertex_indices, kdtree=entry["kdtree"])
     _boundary_cache[key] = boundary
     _evict(_boundary_cache, _BOUNDARY_CACHE_MAX)
     return boundary
@@ -162,6 +193,7 @@ def load_template(request: FacialTemplateLoadRequest) -> FacialTemplateResponse:
 
     template_id = str(uuid.uuid4())
     _template_cache[template_id] = {
+        "source": "custom" if request.path else (request.shipped_name or "template_face"),
         "mesh": mesh,
         "kdtree": cKDTree(mesh.vertices),
         "topology": build_topology(mesh),
@@ -184,11 +216,28 @@ def pick_point(template_id: str, request: FacialPickRequest) -> FacialPickRespon
     return FacialPickResponse(vertex_index=idx, point=LandmarkPoint(x=float(snapped[0]), y=float(snapped[1]), z=float(snapped[2])))
 
 
+def _template_mirror_distances(entry: dict):
+    """the template's own per-vertex mirror distances, for asymmetry
+    measurements while defining them - computed (mirror + ICP) once per
+    loaded template, on first use."""
+    if "mirror_distances" not in entry:
+        entry["mirror_distances"] = mirror_point_distances(entry["mesh"])
+    return entry["mirror_distances"]
+
+
 def _measure_one(
-    mesh, topology, m: FacialMeasurementDef, vertex_index_by_point: dict[str, int], boundary: BoundaryTopology | None
+    mesh,
+    topology,
+    m: FacialMeasurementDef,
+    vertex_index_by_point: dict[str, int],
+    boundary: BoundaryTopology | None,
+    mirror_distances=None,
 ) -> float:
     vertex_indices = [vertex_index_by_point[pid] for pid in m.point_ids]
-    return compute_measurement(mesh, topology, m.type, vertex_indices, geodesic=m.geodesic, boundary=boundary)
+    return compute_measurement(
+        mesh, topology, m.type, vertex_indices, geodesic=m.geodesic, boundary=boundary, side=m.side,
+        mirror_distances=mirror_distances,
+    )
 
 
 def _points_from_indices(mesh, indices) -> list[LandmarkPoint]:
@@ -198,6 +247,12 @@ def _points_from_indices(mesh, indices) -> list[LandmarkPoint]:
 
 def _points_from_array(arr) -> list[LandmarkPoint]:
     return [LandmarkPoint(x=float(p[0]), y=float(p[1]), z=float(p[2])) for p in arr]
+
+
+def _flat_triangles(triangles) -> list[float]:
+    """(T, 3, 3) triangles as one flat list - x, y, z of each corner in
+    turn - far lighter to send than a point object per corner."""
+    return np.round(np.asarray(triangles, dtype=float), 4).ravel().tolist()
 
 
 def _render_geometry(
@@ -215,8 +270,8 @@ def _render_geometry(
     is always geodesic-traced regardless (enclosed surface area has no
     straight-line equivalent to begin with).
 
-    returns (path_points, boundary_face_triangle_points) - Area only ever
-    returns the second, Linear (geodesic) only the first. (None, None) -
+    regions (Area, Asymmetry) are drawn from their outline in _evaluate,
+    not here. returns (path_points, None) for a geodesic Linear. (None, None) -
     never raised - if a path can't be traced (a disconnected mesh): the
     frontend falls back to a plain straight connector between the raw
     landmark points in that case, same as it already does before this
@@ -225,13 +280,48 @@ def _render_geometry(
         if m.type == "linear" and m.geodesic:
             a, b = (vertex_index_by_point[pid] for pid in m.point_ids)
             return _points_from_indices(mesh, geodesic_path_vertices(mesh, topology, a, b)), None
-        if m.type == "area" and boundary is not None:
-            loop_points = _points_from_indices(mesh, boundary.boundary_vertex_loop)
-            face_verts = mesh.vertices[mesh.faces[boundary.face_indices]].reshape(-1, 3)
-            return loop_points, _points_from_array(face_verts)
     except ValueError:
         pass
     return None, None
+
+
+def _evaluate(
+    mesh,
+    topology,
+    m: FacialMeasurementDef,
+    vertex_index_by_point: dict[str, int],
+    boundary: BoundaryTopology | None,
+    mirror_distances=None,
+    with_value: bool = True,
+    outline: OutlineTrace | None = None,
+) -> tuple[float | None, list[LandmarkPoint] | None, list[LandmarkPoint] | None]:
+    """(value, render path, render faces) of one measurement. a region's
+    outline is worked out once and used for both its value and its
+    drawing - on a batch mesh, carried over from the template (outline, see
+    _template_outlines). with_value=False skips the value (None) - the
+    batch leaves asymmetry values for export, see export_batch. raises
+    ValueError when the measurement can't be taken."""
+    if m.type not in _REGION_TYPES:
+        value = _measure_one(mesh, topology, m, vertex_index_by_point, boundary, mirror_distances) if with_value else None
+        path, faces = _render_geometry(mesh, topology, m, vertex_index_by_point, boundary)
+        return value, path, faces
+    vertex_indices = [vertex_index_by_point[pid] for pid in m.point_ids]
+    if len(vertex_indices) < 3:
+        raise ValueError("an outlined region needs at least 3 points")
+    if boundary is None:
+        raise ValueError("this region's outline could not be traced")
+    if m.type == "asymmetry" and m.side not in ("left", "right"):
+        raise ValueError("an asymmetry measurement needs a side (the patient's left or right)")
+    region = smooth_region(mesh, boundary, vertex_indices, m.side if m.type == "asymmetry" else None, reference=outline)
+    value = None
+    if with_value:
+        if m.type == "area":
+            value = smooth_region_area(mesh, region)
+        else:
+            if mirror_distances is None:
+                raise ValueError("an asymmetry measurement needs the mesh's mirror distances")
+            value = smooth_region_asymmetry(mesh, region, mirror_distances, m.side)
+    return value, _points_from_array(region.curve), _flat_triangles(region.triangles(mesh))
 
 
 @router.post("/template/{template_id}/measurement/preview", response_model=FacialMeasurementPreviewResponse)
@@ -249,15 +339,15 @@ def preview_measurements(template_id: str, request: FacialMeasurementPreviewRequ
         try:
             vertex_index_by_point = {pid: _resolve_vertex_index(entry, request.points, pid) for pid in m.point_ids}
             boundary = None
-            if m.type == "area":
+            if m.type in _REGION_TYPES:
                 vertex_indices = [vertex_index_by_point[pid] for pid in m.point_ids]
-                boundary = _get_or_build_boundary(template_id, entry, m.point_ids, vertex_indices)
-            values[m.id] = _measure_one(mesh, topology, m, vertex_index_by_point, boundary)
+                boundary = _get_or_build_boundary(template_id, entry, m.point_ids, vertex_indices, m.type)
+            distances = _template_mirror_distances(entry) if m.type == "asymmetry" and m.side else None
+            values[m.id], path, faces = _evaluate(mesh, topology, m, vertex_index_by_point, boundary, distances)
         except ValueError as exc:
             values[m.id] = None
             errors[m.id] = str(exc)
             continue
-        path, faces = _render_geometry(mesh, topology, m, vertex_index_by_point, boundary)
         if path is not None:
             render_paths[m.id] = path
         if faces is not None:
@@ -273,6 +363,9 @@ def _process_one_mesh(
     boundary_by_measurement: dict[str, BoundaryTopology],
     boundary_errors: dict[str, str],
     measurements: list[FacialMeasurementDef],
+    point_overrides: dict[str, LandmarkPoint] | None = None,
+    overrides_out: dict[str, int] | None = None,
+    outlines: dict[str, OutlineTrace] | None = None,
 ) -> FacialBatchFileResult:
     """load, validate, measure, and let the mesh go - never kept around
     past this one function call. every failure (bad file, wrong topology,
@@ -291,6 +384,25 @@ def _process_one_mesh(
         return FacialBatchFileResult(filename=filename, status="error", error=str(exc))
 
     topology = entry["topology"]
+    # points corrected in an earlier session (see FacialBatchStartRequest):
+    # snapped onto this mesh, and the outlines that use them traced on it
+    if point_overrides:
+        tree = cKDTree(mesh.vertices)
+        snapped = {
+            pid: int(tree.query([p.x, p.y, p.z])[1]) for pid, p in point_overrides.items() if pid in vertex_index_by_point
+        }
+        if snapped:
+            vertex_index_by_point = {**vertex_index_by_point, **snapped}
+            if overrides_out is not None:
+                overrides_out.update(snapped)
+            boundary_by_measurement = dict(boundary_by_measurement)
+            for m in measurements:
+                if m.type in _REGION_TYPES and m.id not in boundary_errors and any(pid in snapped for pid in m.point_ids):
+                    try:
+                        indices = [vertex_index_by_point[pid] for pid in m.point_ids]
+                        boundary_by_measurement[m.id] = _build_boundary(m.type, mesh, topology, indices)
+                    except (KeyError, ValueError) as exc:
+                        boundary_errors = {**boundary_errors, m.id: str(exc)}
     landmark_points = {}
     for pid, vidx in vertex_index_by_point.items():
         p = mesh.vertices[vidx]
@@ -307,12 +419,16 @@ def _process_one_mesh(
             continue
         try:
             boundary = boundary_by_measurement.get(m.id)
-            values[m.id] = _measure_one(mesh, topology, m, vertex_index_by_point, boundary)
+            # asymmetry values wait for the export (a mirror + ICP per mesh,
+            # see export_batch) - review only needs the outline
+            values[m.id], path, faces = _evaluate(
+                mesh, topology, m, vertex_index_by_point, boundary, with_value=m.type != "asymmetry",
+                outline=(outlines or {}).get(m.id),
+            )
         except (KeyError, ValueError) as exc:
             values[m.id] = None
             value_errors[m.id] = str(exc)
             continue
-        path, faces = _render_geometry(mesh, topology, m, vertex_index_by_point, boundary)
         if path is not None:
             render_paths[m.id] = path
         if faces is not None:
@@ -327,6 +443,21 @@ def _process_one_mesh(
         render_paths=render_paths,
         render_faces=render_faces,
     )
+
+
+def _template_outlines(
+    template_mesh, measurements: list[FacialMeasurementDef], vertex_index_by_point: dict[str, int], boundaries: dict[str, BoundaryTopology]
+) -> dict[str, OutlineTrace]:
+    """each region's outline traced once on the template - every batch mesh
+    gets it at the same anatomical place (see OutlineTrace)."""
+    out = {}
+    for m in measurements:
+        if m.type in _REGION_TYPES and m.id in boundaries:
+            try:
+                out[m.id] = trace_outline(template_mesh, boundaries[m.id], [vertex_index_by_point[pid] for pid in m.point_ids])
+            except (KeyError, ValueError):
+                continue  # the mesh's own closest-surface outline is used instead
+    return out
 
 
 @router.post("/batch/start", response_model=FacialBatchResponse)
@@ -348,18 +479,28 @@ def start_batch(request: FacialBatchStartRequest) -> FacialBatchResponse:
     boundary_by_measurement: dict[str, BoundaryTopology] = {}
     boundary_errors: dict[str, str] = {}
     for m in request.measurements:
-        if m.type != "area":
+        if m.type not in _REGION_TYPES:
             continue
         try:
             vertex_indices = [vertex_index_by_point[pid] for pid in m.point_ids]
-            boundary_by_measurement[m.id] = _get_or_build_boundary(request.template_id, entry, m.point_ids, vertex_indices)
+            boundary_by_measurement[m.id] = _get_or_build_boundary(request.template_id, entry, m.point_ids, vertex_indices, m.type)
         except (KeyError, ValueError) as exc:
             boundary_errors[m.id] = str(exc)
+    outlines = _template_outlines(mesh, request.measurements, vertex_index_by_point, boundary_by_measurement)
 
-    results = [
-        _process_one_mesh(Path(p), entry, vertex_index_by_point, boundary_by_measurement, boundary_errors, request.measurements)
-        for p in request.mesh_paths
-    ]
+    vertex_overrides: dict[str, dict[str, int]] = {}
+    results = []
+    for p in request.mesh_paths:
+        name = Path(p).name
+        snapped: dict[str, int] = {}
+        results.append(
+            _process_one_mesh(
+                Path(p), entry, vertex_index_by_point, boundary_by_measurement, boundary_errors, request.measurements,
+                point_overrides=request.point_overrides.get(name), overrides_out=snapped, outlines=outlines,
+            )
+        )
+        if snapped:
+            vertex_overrides[name] = snapped
 
     measurements_by_point: dict[str, list[str]] = {}
     for m in request.measurements:
@@ -373,7 +514,9 @@ def start_batch(request: FacialBatchStartRequest) -> FacialBatchResponse:
         "vertex_index_by_point": vertex_index_by_point,
         "measurements": {m.id: m for m in request.measurements},
         "measurements_by_point": measurements_by_point,
-        "vertex_overrides": {},  # {filename: {point_id: vertex_index}} - per-mesh corrections
+        "vertex_overrides": vertex_overrides,  # {filename: {point_id: vertex_index}} - per-mesh corrections
+        "outlines": outlines,  # {measurement id: OutlineTrace} - each region's outline on the template
+        "mirror": {},  # {filename: (asymmetry heatmap, per-vertex mirror distances)} - filled on export
         "results": results,
     }
     _evict(_batch_cache, _BATCH_CACHE_MAX)
@@ -418,8 +561,13 @@ def correct_landmark(batch_id: str, request: FacialCorrectionRequest) -> FacialC
     # a per-mesh override, independent of every other file and of the
     # template's own vertex_index_by_point - "corrections are preserved
     # independently per mesh."
+    # a point put back on its template vertex (undo, reset) isn't a
+    # correction any more
     overrides = batch["vertex_overrides"].setdefault(request.filename, {})
-    overrides[request.point_id] = corrected_index
+    if corrected_index == batch["vertex_index_by_point"][request.point_id]:
+        overrides.pop(request.point_id, None)
+    else:
+        overrides[request.point_id] = corrected_index
     result.landmark_points[request.point_id] = snapped_point
 
     topology = _template_cache[batch["template_id"]]["topology"]
@@ -434,16 +582,19 @@ def correct_landmark(batch_id: str, request: FacialCorrectionRequest) -> FacialC
             vertex_indices = [overrides.get(pid, batch["vertex_index_by_point"][pid]) for pid in m.point_ids]
             vertex_index_by_point = dict(zip(m.point_ids, vertex_indices))
             boundary = None
-            if m.type == "area":
+            if m.type in _REGION_TYPES:
                 # never the shared template-derived cache - this ONE mesh's
                 # own boundary, since its geometry (and possibly this very
                 # correction) is specific to it alone.
-                boundary = build_area_boundary(mesh, topology, vertex_indices)
-            value = compute_measurement(mesh, topology, m.type, vertex_indices, geodesic=m.geodesic, boundary=boundary)
+                boundary = _build_boundary(m.type, mesh, topology, vertex_indices)
+            # an asymmetry value is (re)computed at export, see export_batch
+            value, path, faces = _evaluate(
+                mesh, topology, m, vertex_index_by_point, boundary, with_value=m.type != "asymmetry",
+                outline=batch.get("outlines", {}).get(mid),
+            )
             values[mid] = value
             result.values[mid] = value
             result.value_errors.pop(mid, None)
-            path, faces = _render_geometry(mesh, topology, m, vertex_index_by_point, boundary)
             if path is not None:
                 render_paths[mid] = path
                 result.render_paths[mid] = path
@@ -471,11 +622,175 @@ def _measurement_header(m: FacialMeasurementDef) -> str:
     return f"{m.name} ({m.abbreviation}) [{_UNIT_BY_TYPE[m.type]}]"
 
 
-@router.post("/batch/{batch_id}/export")
-def export_batch(batch_id: str):
-    batch = _get_batch(batch_id)
+def _mirror_of(batch: dict, filename: str, mesh) -> tuple:
+    """(asymmetry heatmap, per-vertex mirror distances) of one batch mesh -
+    one mirror fit, kept for the rest of the batch (landmark corrections
+    don't change it)."""
+    cache = batch.setdefault("mirror", {})
+    if filename not in cache:
+        result, distances = mirror_analysis(mesh)
+        cache[filename] = (result.heatmap, distances)
+    return cache[filename]
+
+
+def _compute_deferred_asymmetry(batch: dict, measurements: list[FacialMeasurementDef], results: list[FacialBatchFileResult]) -> None:
+    """the asymmetry values the batch left open (see _process_one_mesh and
+    correct_landmark), computed now on each mesh's reviewed landmarks and
+    kept on the result - an export after a further correction only redoes
+    what that correction reset."""
+    asym = [m for m in measurements if m.type == "asymmetry"]
+    if not asym:
+        return
+    entry = _template_cache.get(batch["template_id"])
+    if entry is None:
+        raise HTTPException(status_code=404, detail="the template of this batch is no longer loaded - load it and run the batch again")
+    topology = entry["topology"]
+    overrides_by_file = batch["vertex_overrides"]
+
+    def one_file(r: FacialBatchFileResult) -> None:
+        todo = [m for m in asym if r.values.get(m.id) is None and m.id not in r.value_errors]
+        if r.status != "ok" or not todo:
+            return
+        try:
+            mesh = load_mesh(Path(batch["mesh_paths_by_filename"][r.filename]))
+            _, distances = _mirror_of(batch, r.filename, mesh)
+        except Exception as exc:  # noqa: BLE001 - recorded per measurement
+            for m in todo:
+                r.value_errors[m.id] = f"could not mirror this mesh: {exc}"
+            return
+        overrides = overrides_by_file.get(r.filename, {})
+        for m in todo:
+            try:
+                vertex_indices = [overrides.get(pid, batch["vertex_index_by_point"][pid]) for pid in m.point_ids]
+                if any(pid in overrides for pid in m.point_ids):
+                    boundary = _build_boundary(m.type, mesh, topology, vertex_indices)
+                else:
+                    boundary = _get_or_build_boundary(batch["template_id"], entry, m.point_ids, vertex_indices, m.type)
+                value, _, _ = _evaluate(
+                    mesh, topology, m, dict(zip(m.point_ids, vertex_indices)), boundary, distances,
+                    outline=batch.get("outlines", {}).get(m.id),
+                )
+                r.values[m.id] = value
+            except (KeyError, ValueError) as exc:
+                r.value_errors[m.id] = str(exc)
+
+    # one mesh at a time: the mirror fit keeps the interpreter busy, so
+    # threads only got in each other's way
+    for r in results:
+        one_file(r)
+
+
+_SIGNIFICANT_HEADER_FILL = PatternFill(start_color="E3C35A", end_color="E3C35A", fill_type="solid")
+_DIFFERING_FILL = PatternFill(start_color="F4C7C3", end_color="F4C7C3", fill_type="solid")
+_SIGNIFICANT_ROW_FILL = PatternFill(start_color="FBF0CF", end_color="FBF0CF", fill_type="solid")
+_ROBUST_FILL = PatternFill(start_color="CFE3F1", end_color="CFE3F1", fill_type="solid")
+
+_METHODS_TEXT = (
+    "Does any mesh differ from the rest of the batch, per measurement?",
+    "",
+    "A batch has one value per mesh and measurement, so the meshes are compared with the spread of the batch "
+    "itself: a value is called different when it lies further from the others than their own spread allows.",
+    "",
+    "Omnibus test, per measurement: Grubbs' test on the most extreme value (two-sided). A p-value below "
+    f"{ALPHA} means the batch is not homogeneous for that measurement - at least one mesh differs from the rest "
+    "(Grubbs 1969).",
+    "Post-hoc, only for the measurements where the omnibus test is significant: the generalized ESD procedure, "
+    "Grubbs' test repeated on the remaining values after removing the most extreme one, up to (n - 1) // 2 times. "
+    "It names every mesh that differs, also when several do (Rosner 1983). These cells are highlighted on the "
+    "measurements sheet, with the step and p-value in their comment.",
+    "Assumption: both tests assume the other values are roughly normal. Shapiro-Wilk on the values without the "
+    "differing meshes checks this; a p-value below 0.05 there is noted (Shapiro & Wilk 1965).",
+    "Multiple measurements: the omnibus p-values are also given Holm-adjusted over all measurements of the "
+    "batch, for reading them as one family of tests (Holm 1979). The highlighting uses the unadjusted p-value.",
+    "Robust check, next to the test: the modified z-score, 0.6745 x (value - median) / MAD, flagged when it is "
+    f"above {ROBUST_THRESHOLD} in absolute value (Iglewicz & Hoaglin 1993). It doesn't assume normality, and the "
+    "median and MAD aren't pulled along by the values that differ, so it also names a group of meshes that "
+    "differ together - where Grubbs' test, with each of them inflating the SD, may find none. It is descriptive: "
+    "no p-value. When half or more of the values are equal (MAD = 0), the mean absolute deviation, scaled by "
+    "sqrt(pi / 2), takes the MAD's place.",
+    "Not used: ANOVA or Kruskal-Wallis between meshes - they need several independent values per mesh. The "
+    "vertex deviations inside an asymmetry region are not independent (neighbouring vertices move together), "
+    "so they can't serve as replicates.",
+    "",
+    "Highlighting on the measurements sheet",
+    "significant (Grubbs / generalized ESD): the measurement's header, and the values that differ",
+    "flagged by the robust check only",
+    "",
+    "References",
+    *REFERENCES,
+)
+# the methods lines drawn in a highlight colour, as the key to them
+_METHODS_KEY = {
+    "significant (Grubbs / generalized ESD): the measurement's header, and the values that differ": _DIFFERING_FILL,
+    "flagged by the robust check only": _ROBUST_FILL,
+}
+
+
+def _p_cell(cell, p: float | None) -> None:
+    if p is None:
+        return
+    cell.value = p
+    cell.number_format = "0.00E+00" if p < 1e-4 else "0.0000"
+
+
+def _write_statistics_sheet(ws, measurements, tests: dict[str, ColumnTest], identifiers: dict[str, list[str]]) -> None:
+    """one row per measurement: descriptives, the omnibus test, the meshes
+    the post-hoc step names, the robust check's flags - see
+    craniumpy_core.batch_statistics."""
+    differs = f"differs (p < {ALPHA})"
+    robust = f"robust check: flagged, |z| > {ROBUST_THRESHOLD} (value, z)"
+    columns = [
+        ("measurement", 28), ("unit", 6), ("n", 5), ("mean", 9), ("SD", 9), ("median", 9), ("min", 9), ("max", 9),
+        ("Grubbs G", 9), ("p", 9), ("p (Holm, all measurements)", 12), (differs, 10),
+        ("meshes that differ (value, p)", 44), (robust, 44), ("Shapiro-Wilk p (other values)", 14), ("note", 40),
+    ]
+    header = [name for name, _ in columns]
+    col = {name: i + 1 for i, name in enumerate(header)}
+    ws.append(header)
+    for cell in ws[1]:
+        cell.font = _EXPORT_HEADER_FONT
+        cell.fill = _EXPORT_HEADER_FILL
+    for row, m in enumerate(measurements, start=2):
+        t = tests[m.id]
+        names = identifiers[m.id]
+        ws.cell(row=row, column=col["measurement"], value=f"{m.name} ({m.abbreviation})")
+        ws.cell(row=row, column=col["unit"], value=_UNIT_BY_TYPE[m.type])
+        ws.cell(row=row, column=col["n"], value=t.n)
+        for name, value in zip(
+            ("mean", "SD", "median", "min", "max", "Grubbs G"), (t.mean, t.sd, t.median, t.minimum, t.maximum, t.statistic)
+        ):
+            if value is not None:
+                ws.cell(row=row, column=col[name], value=round(value, 4)).number_format = "0.000"
+        _p_cell(ws.cell(row=row, column=col["p"]), t.p_value)
+        _p_cell(ws.cell(row=row, column=col["p (Holm, all measurements)"]), t.p_holm)
+        ws.cell(row=row, column=col[differs], value="" if t.p_value is None else ("yes" if t.significant else "no"))
+        ws.cell(
+            row=row, column=col["meshes that differ (value, p)"],
+            value="; ".join(f"{names[d.index]} ({d.value:.3f}, p={d.p_value:.2g})" for d in t.differing),
+        )
+        ws.cell(row=row, column=col[robust], value="; ".join(f"{names[f.index]} ({f.value:.3f}, z={f.z:.1f})" for f in t.robust))
+        _p_cell(ws.cell(row=row, column=col["Shapiro-Wilk p (other values)"]), t.normality_p)
+        ws.cell(row=row, column=col["note"], value=t.note)
+        if t.significant:
+            for c in range(1, len(header) + 1):
+                ws.cell(row=row, column=c).fill = _SIGNIFICANT_ROW_FILL
+            ws.cell(row=row, column=col[differs]).font = Font(bold=True)
+        if t.robust:
+            ws.cell(row=row, column=col[robust]).fill = _ROBUST_FILL
+    ws.freeze_panes = "B2"
+    for i, (_, width) in enumerate(columns):
+        ws.column_dimensions[get_column_letter(i + 1)].width = width
+
+
+def _export_workbook(batch: dict) -> bytes:
+    """the measurements workbook: values per file, the per-measurement
+    test of whether any mesh differs from the rest (statistics and methods
+    sheets; the differing values highlighted on the measurements sheet), a
+    legend with each measurement's colour and side, and the files that
+    failed."""
     measurements: list[FacialMeasurementDef] = list(batch["measurements"].values())
     results: list[FacialBatchFileResult] = batch["results"]
+    _compute_deferred_asymmetry(batch, measurements, results)
 
     columns = ["identifier"] + [_measurement_header(m) for m in measurements]
     rows = []
@@ -487,39 +802,282 @@ def export_batch(batch_id: str):
         rows.append(row)
     measurements_sheet = CohortExportSheet(title="measurements", columns=columns, rows=rows)
 
+    # the tested values: each measured mesh's own, by row of the sheet
+    value_rows: dict[str, list[int]] = {}
+    values: dict[str, list[float]] = {}
+    for m in measurements:
+        value_rows[m.id] = [i for i, r in enumerate(results) if r.status == "ok" and r.values.get(m.id) is not None]
+        values[m.id] = [float(results[i].values[m.id]) for i in value_rows[m.id]]
+    tests = homogeneity_tests(values)
+
     wb = Workbook()
     wb.remove(wb.active)
     used_names: set[str] = set()
 
     ws = wb.create_sheet(_sheet_name("measurements", 0, used_names))
     _write_generic_sheet(ws, measurements_sheet, "facial_measurements_table")
+    for j, m in enumerate(measurements, start=2):
+        t = tests[m.id]
+        if t.significant:
+            ws.cell(row=1, column=j).fill = _SIGNIFICANT_HEADER_FILL
+            ws.cell(row=1, column=j).font = Font(bold=True)
+        elif t.robust:
+            ws.cell(row=1, column=j).fill = _ROBUST_FILL
+            ws.cell(row=1, column=j).font = Font(bold=True)
+        notes: dict[int, list[str]] = {}
+        for d in t.differing:
+            notes.setdefault(d.index, []).append(
+                f"differs from the rest of the batch: generalized ESD step {d.step}, G={d.statistic:.2f}, p={d.p_value:.2g}"
+            )
+        for f in t.robust:
+            notes.setdefault(f.index, []).append(f"flagged by the robust check: modified z = {f.z:.1f}")
+        esd = {d.index for d in t.differing}
+        for index, lines in notes.items():
+            cell = ws.cell(row=value_rows[m.id][index] + 2, column=j)
+            cell.fill = _DIFFERING_FILL if index in esd else _ROBUST_FILL
+            cell.comment = Comment("\n".join(lines), "CraniumPy")
 
-    legend_ws = wb.create_sheet(_sheet_name("legend", 1, used_names))
-    legend_ws.append(["name", "abbreviation", "type", "unit", "geodesic", "color"])
+    stats_ws = wb.create_sheet(_sheet_name("statistics", 1, used_names))
+    _write_statistics_sheet(
+        stats_ws, measurements, tests,
+        {m.id: [results[i].filename for i in value_rows[m.id]] for m in measurements},
+    )
+
+    legend_ws = wb.create_sheet(_sheet_name("legend", 2, used_names))
+    legend_ws.append(["name", "abbreviation", "type", "unit", "geodesic", "color", "side"])
     for cell in legend_ws[1]:
         cell.font = _EXPORT_HEADER_FONT
         cell.fill = _EXPORT_HEADER_FILL
     for i, m in enumerate(measurements):
         color_hex = m.color.lstrip("#").upper() or "4ADE80"
-        legend_ws.append([m.name, m.abbreviation, m.type, _UNIT_BY_TYPE[m.type], "yes" if m.geodesic else "no", ""])
+        legend_ws.append(
+            [m.name, m.abbreviation, m.type, _UNIT_BY_TYPE[m.type], "yes" if m.geodesic else "no", "",
+             f"patient's {m.side}" if m.side else ""]
+        )
         swatch_cell = legend_ws.cell(row=i + 2, column=6)
         swatch_cell.fill = PatternFill(start_color=color_hex, end_color=color_hex, fill_type="solid")
     legend_ws.freeze_panes = "A2"
-    for col, width in zip("ABCDEF", (24, 12, 10, 8, 10, 10)):
+    for col, width in zip("ABCDEFG", (24, 12, 10, 8, 10, 10, 14)):
         legend_ws.column_dimensions[col].width = width
+
+    methods_ws = wb.create_sheet(_sheet_name("methods", 3, used_names))
+    methods_ws.column_dimensions["A"].width = 120
+    for i, line in enumerate(_METHODS_TEXT, start=1):
+        cell = methods_ws.cell(row=i, column=1, value=line)
+        cell.alignment = Alignment(wrap_text=True, vertical="top")
+        if i == 1 or line in ("References", "Highlighting on the measurements sheet"):
+            cell.font = Font(bold=True)
+        if line in _METHODS_KEY:
+            cell.fill = _METHODS_KEY[line]
 
     failed = [r for r in results if r.status == "error"]
     if failed:
         failed_sheet = CohortExportSheet(
             title="failed", columns=["filename", "error"], rows=[{"filename": r.filename, "error": r.error or ""} for r in failed]
         )
-        failed_ws = wb.create_sheet(_sheet_name("failed", 2, used_names))
+        failed_ws = wb.create_sheet(_sheet_name("failed", 4, used_names))
         _write_generic_sheet(failed_ws, failed_sheet, "facial_failed_table")
 
     buf = io.BytesIO()
     wb.save(buf)
+    return buf.getvalue()
+
+
+@router.post("/batch/{batch_id}/export")
+def export_batch(batch_id: str):
     return Response(
-        content=buf.getvalue(),
+        content=_export_workbook(_get_batch(batch_id)),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="facial_measurements.xlsx"'},
     )
+
+
+def export_id(batch_id: str) -> str:
+    """the short id an export is named by: the first 8 characters of the
+    batch id - the same batch always exports under the same id (a later
+    export, after more corrections, replaces the earlier files)."""
+    return batch_id.replace("-", "")[:8]
+
+
+def _landmarks_file(batch: dict, eid: str) -> dict:
+    """the landmarks file: the measurement list (the same shape the Define
+    tab's "save list..." writes, so "load list..." reads either) plus every
+    file's reviewed points and which of them were corrected by hand - see
+    FacialBatchStartRequest.point_overrides for how they come back."""
+    entry = _template_cache.get(batch["template_id"])
+    template_vertices = entry["mesh"].vertices if entry is not None else None
+    measurements: list[FacialMeasurementDef] = list(batch["measurements"].values())
+    used = {pid for m in measurements for pid in m.point_ids}
+    points = {}
+    if template_vertices is not None:
+        for pid, vidx in batch["vertex_index_by_point"].items():
+            if pid in used:
+                p = template_vertices[vidx]
+                points[pid] = {"x": float(p[0]), "y": float(p[1]), "z": float(p[2])}
+    files = {}
+    for r in batch["results"]:
+        if r.status != "ok":
+            continue
+        corrected = sorted(batch["vertex_overrides"].get(r.filename, {}))
+        files[r.filename] = {
+            "points": {pid: {"x": p.x, "y": p.y, "z": p.z} for pid, p in r.landmark_points.items()},
+            "corrected": corrected,
+        }
+    return {
+        "format": "craniumpy-facial-landmarks",
+        "version": 1,
+        "app_version": __version__,
+        "export_id": eid,
+        "saved": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "template": "custom" if entry is not None and entry.get("source") == "custom" else "template_face",
+        "points": points,
+        "measurements": [
+            {
+                "name": m.name,
+                "abbreviation": m.abbreviation,
+                "type": m.type,
+                "point_ids": m.point_ids,
+                "geodesic": m.geodesic,
+                "color": m.color,
+                **({"side": m.side} if m.type == "asymmetry" else {}),
+            }
+            for m in measurements
+        ],
+        "files": files,
+    }
+
+
+@router.post("/batch/{batch_id}/export-folder", response_model=FacialExportFolderResponse)
+def export_batch_folder(batch_id: str, request: FacialExportFolderRequest) -> FacialExportFolderResponse:
+    """the batch export written to disk (see FacialExportFolderRequest):
+    facial_measurements_{id}.xlsx, landmarks_{id}.json and, with figures,
+    figures_{id}/{stem}_{kind}_{id}.png per mesh plus
+    figures_{id}/overview/overview_{id}_{n}.png sheets. every name carries
+    the export id."""
+    batch = _get_batch(batch_id)
+    eid = export_id(batch_id)
+    if request.dest_dir:
+        dest_dir = Path(request.dest_dir)
+    else:
+        first = next(iter(batch["mesh_paths_by_filename"].values()), None)
+        dest_dir = Path(first).parent if first else Path.home()
+    if not dest_dir.is_dir():
+        raise HTTPException(status_code=400, detail=f"not a folder: {dest_dir}")
+    folder = _sanitize_filename(request.folder_name.strip(), extension="", default=eid) if request.folder_name and request.folder_name.strip() else eid
+    vrange = None
+    if request.figures and (request.heatmap_min is not None or request.heatmap_max is not None):
+        if request.heatmap_min is None or request.heatmap_max is None:
+            low, high = batch_heatmap_range(batch)
+        vrange = (
+            request.heatmap_min if request.heatmap_min is not None else low,
+            request.heatmap_max if request.heatmap_max is not None else high,
+        )
+        if not vrange[1] > vrange[0]:
+            raise HTTPException(status_code=400, detail="the heatmap range's maximum has to be above its minimum")
+    out_dir = dest_dir / folder
+    written: list[str] = []
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        workbook = out_dir / f"facial_measurements_{eid}.xlsx"
+        workbook_bytes = _export_workbook(batch)
+        workbook.write_bytes(workbook_bytes)
+        written.append(workbook.name)
+        landmarks = out_dir / f"landmarks_{eid}.json"
+        landmarks.write_text(json.dumps(_landmarks_file(batch, eid), indent=2), encoding="utf-8")
+        written.append(landmarks.name)
+        if request.figures:
+            written += _write_figures(batch, out_dir / f"figures_{eid}", eid, request.figure_kind, vrange)
+    except PermissionError as exc:
+        # on Windows a file open elsewhere (the workbook in Excel, a figure
+        # in a viewer) can't be overwritten
+        name = Path(exc.filename).name if exc.filename else out_dir.name
+        raise HTTPException(
+            status_code=409,
+            detail=f"couldn't write {name} - close the files of this export (e.g. the Excel file) and try again",
+        ) from exc
+
+    return FacialExportFolderResponse(saved_to=str(out_dir), export_id=eid, files=written)
+
+
+def _symmetric(max_abs: float) -> tuple[float, float]:
+    return (-max_abs, max_abs)
+
+
+def batch_heatmap_range(batch: dict) -> tuple[float, float]:
+    """the colour range every heatmap of this batch is drawn with unless
+    the export sets its own: +/- heatmap_range over all its measured meshes
+    together. needs each mesh's mirror fit (kept for the export and its
+    asymmetry values, see _mirror_of); the range itself is kept too."""
+    if "heatmap_range" not in batch:
+        heatmaps = []
+        for r in batch["results"]:
+            if r.status != "ok":
+                continue
+            try:
+                mesh = load_mesh(Path(batch["mesh_paths_by_filename"][r.filename]))
+                heatmaps.append(_mirror_of(batch, r.filename, mesh)[0])
+            except Exception:  # noqa: BLE001 - a mesh that can't be mirrored has no heatmap to range over
+                continue
+        if not heatmaps:
+            raise HTTPException(status_code=400, detail="no mesh of this batch could be mirrored")
+        batch["heatmap_range"] = _symmetric(heatmap_range(*heatmaps))
+    return batch["heatmap_range"]
+
+
+@router.get("/batch/{batch_id}/heatmap-range", response_model=FacialHeatmapRangeResponse)
+def get_batch_heatmap_range(batch_id: str) -> FacialHeatmapRangeResponse:
+    low, high = batch_heatmap_range(_get_batch(batch_id))
+    return FacialHeatmapRangeResponse(min=low, max=high)
+
+
+def _write_figures(
+    batch: dict, fig_dir: Path, eid: str, kind: str, heatmap_vrange: tuple[float, float] | None = None
+) -> list[str]:
+    """one figure per measured mesh (see api/facial_figures.py) and the
+    overview sheets; every heatmap on one colour range - heatmap_vrange
+    when given, otherwise the batch's own (batch_heatmap_range)."""
+    measurements: list[FacialMeasurementDef] = list(batch["measurements"].values())
+    ok = [r for r in batch["results"] if r.status == "ok"]
+    meshes = {}
+    for r in ok:
+        try:
+            meshes[r.filename] = load_mesh(Path(batch["mesh_paths_by_filename"][r.filename]))
+        except Exception:  # noqa: BLE001 - a file gone since the batch ran is left out
+            continue
+    heatmaps = {}
+    if kind in ("heatmap", "both"):
+        for name, mesh in meshes.items():
+            try:
+                heatmaps[name] = _mirror_of(batch, name, mesh)[0]
+            except Exception:  # noqa: BLE001 - drawn without a heatmap
+                continue
+        if heatmaps and heatmap_vrange is None and len(heatmaps) == len(meshes):
+            batch.setdefault("heatmap_range", _symmetric(heatmap_range(*heatmaps.values())))
+            heatmap_vrange = batch["heatmap_range"]
+    vrange = None
+    if heatmaps:
+        vrange = heatmap_vrange or _symmetric(heatmap_range(*heatmaps.values()))
+
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    (fig_dir / "overview").mkdir(exist_ok=True)
+    written, labelled = [], []
+    for r in ok:
+        mesh = meshes.get(r.filename)
+        if mesh is None:
+            continue
+        heatmap = heatmaps.get(r.filename)
+        png = face_figure_png(mesh, kind, measurements=measurements, result=r, heatmap=heatmap, vrange=vrange)
+        name = f"{stem_from_filename(r.filename)}_{kind}_{eid}.png"
+        (fig_dir / name).write_bytes(png)
+        written.append(f"{fig_dir.name}/{name}")
+        tile = png
+        if vrange is not None and heatmap is not None:  # the sheet has one colour bar for all
+            tile = face_figure_png(
+                mesh, kind, measurements=measurements, result=r, heatmap=heatmap, vrange=vrange, colorbar=False, dpi=OVERVIEW_TILE_DPI
+            )
+        labelled.append((stem_from_filename(r.filename), tile))
+    for i, sheet in enumerate(overview_pngs(labelled, vrange), start=1):
+        name = f"overview_{eid}_{i:02d}.png"
+        (fig_dir / "overview" / name).write_bytes(sheet)
+        written.append(f"{fig_dir.name}/overview/{name}")
+    return written

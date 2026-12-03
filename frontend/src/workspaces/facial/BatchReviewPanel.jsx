@@ -16,7 +16,19 @@ const BATCH_MARKER_SCALE = 1.3;
 // only that one file's own stored result changes) - no ctrl-click here,
 // since review corrects the measurements already confirmed in Define, it
 // never adds new ones.
-export default function BatchReviewPanel({ viewerRef, batchId, results, activeIndex, onActiveIndexChange, measurements, onCorrect }) {
+export default function BatchReviewPanel({
+  viewerRef,
+  batchId,
+  results,
+  activeIndex,
+  onActiveIndexChange,
+  measurements,
+  onCorrect,
+  undoCount = 0,
+  movedCount = 0,
+  onUndoCorrection,
+  onResetCorrections,
+}) {
   const [loadStatus, setLoadStatus] = useState("");
   const active = results[activeIndex];
 
@@ -85,12 +97,40 @@ export default function BatchReviewPanel({ viewerRef, batchId, results, activeIn
               landmarks={active.landmarkPoints}
               landmarkColors={landmarkColorByPoint}
               landmarkScale={BATCH_MARKER_SCALE}
-              onDrag={(pointId, point) => onCorrect(active.filename, pointId, point)}
+              onDrag={(pointId, point, info) => onCorrect(active.filename, pointId, point, info)}
             />
             {loadStatus && <p className="hint facial-define-hint">{loadStatus}</p>}
             <p className="hint facial-define-hint">alt-drag a point to correct it for this file only.</p>
           </div>
-          <MeasurementLegend measurements={measurements} values={active.values} valueErrors={active.valueErrors} />
+          <div className="facial-batch-corrections">
+            <button
+              type="button"
+              onClick={() => onUndoCorrection?.(active.filename)}
+              disabled={undoCount === 0}
+              title="take the last move back (ctrl+z)"
+            >
+              undo move
+            </button>
+            <button
+              type="button"
+              onClick={() => onResetCorrections?.(active.filename)}
+              disabled={movedCount === 0}
+              title="put every point of this file back where the batch placed it"
+            >
+              reset points
+            </button>
+            {movedCount > 0 && (
+              <span className="hint">
+                {movedCount} point{movedCount === 1 ? "" : "s"} moved
+              </span>
+            )}
+          </div>
+          <MeasurementLegend
+            measurements={measurements}
+            values={active.values}
+            valueErrors={active.valueErrors}
+            deferredTypes={["asymmetry"]}
+          />
         </>
       )}
     </div>

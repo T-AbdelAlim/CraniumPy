@@ -1,22 +1,105 @@
-import { useState } from "react";
-import { downloadFacialBatchExport } from "../../api/facial.js";
+import { useEffect, useState } from "react";
+import { downloadFacialBatchExport, exportFacialBatchFolder, facialExportId, getFacialHeatmapRange } from "../../api/facial.js";
+import { isDesktopApp, openFolderNative, pickFolderNative } from "../../lib/desktop.js";
 
-// after final review, the batch's own Excel export - identifiers, one
-// column per measurement ("Name (ABBR)"), plus a color-swatch legend
-// sheet and a "failed" sheet if anything errored (see
-// api/routers/facial.py's export_batch). this exact file is also what the
-// Cohort workspace later loads as an attached "custom measurements"
-// dataset - see frontend/src/workspaces/cohort/CustomMeasurementsPanel.jsx.
-export default function ExportPanel({ batchId, resultCount, okCount }) {
+const FIGURE_KINDS = [
+  ["measurements", "measurements"],
+  ["heatmap", "asymmetry heatmap"],
+  ["both", "both"],
+  ["clean", "clean mesh"],
+];
+
+// after final review, the batch's export. in the desktop app it goes into a
+// folder of its own, named by the export id (or a name given here):
+// the Excel workbook - identifiers, one column per measurement
+// ("Name (ABBR)"), a colour legend sheet and a "failed" sheet if anything
+// errored, plus a statistics and a methods sheet: per measurement, does
+// any mesh differ from the rest - see craniumpy_core/batch_statistics.py) -
+// the landmarks file (the list plus each file's reviewed points,
+// loadable again in the define tab), and optionally a figures folder with
+// a png per mesh and overview sheets. every file carries the export id -
+// see api/routers/facial.py's export_batch_folder. in the browser it's the
+// workbook as a download.
+// the workbook is also what the Cohort workspace loads as an attached
+// "custom measurements" dataset - see cohort/CustomMeasurementsPanel.jsx.
+// asymmetry values are computed on export, from each mesh's reviewed
+// points (a mirror fit per mesh).
+export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetry = false }) {
+  const desktop = isDesktopApp();
+  const exportId = facialExportId(batchId);
+  const [destDir, setDestDir] = useState("");
+  const [folderName, setFolderName] = useState("");
+  const [figures, setFigures] = useState(true);
+  const [figureKind, setFigureKind] = useState(hasAsymmetry ? "both" : "measurements");
   const [status, setStatus] = useState("");
+  const [savedTo, setSavedTo] = useState("");
+  const [busy, setBusy] = useState(false);
+  // one colour range for every heatmap of the batch: its own (computed over
+  // all meshes) unless a custom one is set here
+  const [batchRange, setBatchRange] = useState(null); // {min, max} | null
+  const [rangeStatus, setRangeStatus] = useState("");
+  const [customRange, setCustomRange] = useState(false);
+  const [rangeMin, setRangeMin] = useState("");
+  const [rangeMax, setRangeMax] = useState("");
+  const withHeatmap = desktop && figures && (figureKind === "heatmap" || figureKind === "both");
+
+  useEffect(() => {
+    setBatchRange(null);
+    setRangeStatus("");
+  }, [batchId]);
+
+  useEffect(() => {
+    if (!withHeatmap || batchRange || !batchId) return;
+    let cancelled = false;
+    setRangeStatus("computing the batch's range (a mirror fit per mesh)...");
+    getFacialHeatmapRange(batchId)
+      .then((r) => {
+        if (cancelled) return;
+        setBatchRange(r);
+        setRangeStatus("");
+        setRangeMin((v) => (v === "" ? r.min.toFixed(2) : v));
+        setRangeMax((v) => (v === "" ? r.max.toFixed(2) : v));
+      })
+      .catch((err) => !cancelled && setRangeStatus(`couldn't compute the range: ${err.message}`));
+    return () => {
+      cancelled = true;
+    };
+  }, [withHeatmap, batchRange, batchId]);
+
+  const customMin = Number.parseFloat(rangeMin);
+  const customMax = Number.parseFloat(rangeMax);
+  const customValid = Number.isFinite(customMin) && Number.isFinite(customMax) && customMax > customMin;
+  const rangeBlocksExport = withHeatmap && (customRange ? !customValid : !batchRange && !rangeStatus.startsWith("couldn't"));
+
+  async function handlePickFolder() {
+    const folder = await pickFolderNative((msg) => setStatus(`couldn't open the folder picker: ${msg}`));
+    if (folder) setDestDir(folder);
+  }
 
   async function handleExport() {
-    setStatus("exporting...");
+    setBusy(true);
+    setSavedTo("");
+    const steps = [hasAsymmetry && "computing the asymmetry values", desktop && figures && "drawing the figures"].filter(Boolean);
+    setStatus(steps.length > 0 ? `${steps.join(", ")}...` : "exporting...");
     try {
-      await downloadFacialBatchExport(batchId);
-      setStatus("");
+      if (desktop) {
+        const result = await exportFacialBatchFolder(batchId, {
+          destDir,
+          folderName: folderName.trim() || null,
+          figures,
+          figureKind,
+          heatmapRange: withHeatmap && customRange ? { min: customMin, max: customMax } : null,
+        });
+        setSavedTo(result.savedTo);
+        setStatus(`saved ${result.files.length} file${result.files.length === 1 ? "" : "s"} to ${result.savedTo}`);
+      } else {
+        await downloadFacialBatchExport(batchId);
+        setStatus("");
+      }
     } catch (err) {
       setStatus(`export failed: ${err.message}`);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -24,11 +107,92 @@ export default function ExportPanel({ batchId, resultCount, okCount }) {
     <div className="facial-export-panel">
       <p className="hint">
         {okCount} of {resultCount} files measured successfully.
+        {hasAsymmetry && " the asymmetry values are computed when you export."} the workbook also tests, per
+        measurement, whether any mesh differs from the rest of the batch (statistics sheet, with the methods and
+        references).
       </p>
-      <button type="button" onClick={handleExport}>
-        confirm & export to Excel
+      {desktop && (
+        <div className="facial-export-options">
+          <label className="facial-export-row">
+            <span>save in</span>
+            <span className="facial-export-dest" title={destDir || "the folder of the first mesh"}>
+              {destDir || "next to the meshes"}
+            </span>
+            <button type="button" onClick={handlePickFolder} disabled={busy}>
+              choose folder...
+            </button>
+          </label>
+          <label className="facial-export-row">
+            <span>folder name</span>
+            <input
+              type="text"
+              value={folderName}
+              placeholder={exportId}
+              onChange={(e) => setFolderName(e.target.value)}
+              disabled={busy}
+            />
+          </label>
+          <label className="facial-export-check">
+            <input type="checkbox" checked={figures} onChange={(e) => setFigures(e.target.checked)} disabled={busy} />
+            export figures (figures_{exportId}, with overview sheets)
+          </label>
+          {figures && (
+            <div className="facial-export-kinds" role="radiogroup" aria-label="figure type">
+              {FIGURE_KINDS.map(([value, label]) => (
+                <label key={value}>
+                  <input
+                    type="radio"
+                    name="facial-figure-kind"
+                    value={value}
+                    checked={figureKind === value}
+                    onChange={() => setFigureKind(value)}
+                    disabled={busy}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          )}
+          {withHeatmap && (
+            <div className="facial-export-range">
+              <span className="hint">
+                heatmap colour range, the same for every mesh:{" "}
+                {batchRange ? `${batchRange.min.toFixed(2)} to ${batchRange.max.toFixed(2)} mm (computed over the batch)` : rangeStatus}
+              </span>
+              <label className="facial-export-check">
+                <input type="checkbox" checked={customRange} onChange={(e) => setCustomRange(e.target.checked)} disabled={busy} />
+                custom range
+              </label>
+              {customRange && (
+                <div className="facial-export-range-values">
+                  <label>
+                    min
+                    <input type="number" step="0.05" value={rangeMin} onChange={(e) => setRangeMin(e.target.value)} disabled={busy} />
+                  </label>
+                  <label>
+                    max
+                    <input type="number" step="0.05" value={rangeMax} onChange={(e) => setRangeMax(e.target.value)} disabled={busy} />
+                  </label>
+                  <span className="hint">mm</span>
+                  {!customValid && <span className="hint">max has to be above min</span>}
+                </div>
+              )}
+            </div>
+          )}
+          <p className="hint">
+            files are named with the export id ({exportId}); the landmarks file can be loaded again in the define tab.
+          </p>
+        </div>
+      )}
+      <button type="button" onClick={handleExport} disabled={busy || rangeBlocksExport}>
+        {desktop ? "confirm & export" : "confirm & export to Excel"}
       </button>
       {status && <p className="status-line">{status}</p>}
+      {savedTo && (
+        <button type="button" onClick={() => openFolderNative(savedTo, (msg) => setStatus(`couldn't open the folder: ${msg}`))}>
+          open folder
+        </button>
+      )}
     </div>
   );
 }

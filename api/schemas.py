@@ -837,10 +837,13 @@ class FacialMeasurementDef(BaseModel):
     id: str
     name: str
     abbreviation: str
-    type: Literal["linear", "angular", "area"]
+    type: Literal["linear", "angular", "area", "asymmetry"]
     point_ids: list[str]
-    geodesic: bool = False  # linear only; ignored for angular/area
+    geodesic: bool = False  # linear only; ignored for angular/area/asymmetry
     color: str = "#4ade80"  # hex, e.g. "#4ade80"
+    # asymmetry only: which half of the face the outlined region is measured
+    # on - the patient's "right" (x < 0 on the face template) or "left"
+    side: Literal["left", "right"] | None = None
 
 
 class FacialMeasurementPreviewRequest(BaseModel):
@@ -863,7 +866,7 @@ class FacialMeasurementPreviewResponse(BaseModel):
     values: dict[str, float | None]
     value_errors: dict[str, str]
     render_paths: dict[str, list[LandmarkPoint]] = Field(default_factory=dict)
-    render_faces: dict[str, list[LandmarkPoint]] = Field(default_factory=dict)
+    render_faces: dict[str, list[float]] = Field(default_factory=dict)  # flat x, y, z per corner, 3 corners per triangle
 
 
 class FacialListMeshesRequest(BaseModel):
@@ -891,6 +894,10 @@ class FacialBatchStartRequest(BaseModel):
     mesh_paths: list[str]
     points: dict[str, LandmarkPoint]
     measurements: list[FacialMeasurementDef]
+    # {filename: {point_id: point}} - points corrected in an earlier session
+    # (a landmarks file loaded back in), applied to the files of the same
+    # name; snapped to the nearest vertex of that mesh like a correction
+    point_overrides: dict[str, dict[str, LandmarkPoint]] = Field(default_factory=dict)
 
 
 class FacialBatchFileResult(BaseModel):
@@ -904,12 +911,44 @@ class FacialBatchFileResult(BaseModel):
     # visual overlay geometry, computed fresh per file since it depends on
     # this mesh's own vertex positions.
     render_paths: dict[str, list[LandmarkPoint]] = Field(default_factory=dict)
-    render_faces: dict[str, list[LandmarkPoint]] = Field(default_factory=dict)
+    render_faces: dict[str, list[float]] = Field(default_factory=dict)  # flat x, y, z per corner, 3 corners per triangle
 
 
 class FacialBatchResponse(BaseModel):
     batch_id: str
     results: list[FacialBatchFileResult]
+
+
+class FacialExportFolderRequest(BaseModel):
+    """the batch export written to disk (desktop): dest_dir/folder_name/ -
+    folder_name defaults to the export id - holding the measurements
+    workbook, the landmarks file and, with figures, figures_{id}/ (one
+    figure per mesh, of figure_kind, plus overview sheets). empty dest_dir:
+    the folder of the batch's first mesh."""
+
+    dest_dir: str = ""
+    folder_name: str | None = None
+    figures: bool = True
+    figure_kind: Literal["measurements", "heatmap", "both", "clean"] = "measurements"
+    # the heatmaps' colour range (mm) for every figure of the export; either
+    # left out: that end of the batch's own range (see FacialHeatmapRangeResponse)
+    heatmap_min: float | None = None
+    heatmap_max: float | None = None
+
+
+class FacialHeatmapRangeResponse(BaseModel):
+    """the colour range (mm) every asymmetry heatmap of a batch is drawn
+    with by default: +/- the 95th percentile of |deviation| over all its
+    meshes together."""
+
+    min: float
+    max: float
+
+
+class FacialExportFolderResponse(BaseModel):
+    saved_to: str
+    export_id: str
+    files: list[str]
 
 
 class FacialCorrectionRequest(BaseModel):
@@ -931,7 +970,7 @@ class FacialCorrectionResponse(BaseModel):
     # same overlay geometry as FacialMeasurementPreviewResponse, only for
     # the affected measurements (same set of ids as `values` above).
     render_paths: dict[str, list[LandmarkPoint]] = Field(default_factory=dict)
-    render_faces: dict[str, list[LandmarkPoint]] = Field(default_factory=dict)
+    render_faces: dict[str, list[float]] = Field(default_factory=dict)  # flat x, y, z per corner, 3 corners per triangle
 
 
 # --- Facial Anthropometrics <-> Cohort integration --------------------------

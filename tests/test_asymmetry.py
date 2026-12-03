@@ -7,6 +7,7 @@ a real registered face scan for that.
 """
 
 import numpy as np
+import pytest
 import trimesh
 
 from craniumpy_core.asymmetry import calculate_asymmetry, mirror_mesh, outer_border_fade
@@ -92,3 +93,17 @@ def test_asymmetry_heatmap_fades_out_towards_the_open_border():
     assert np.allclose(result.heatmap[border], 0.0)
     inside = (bumped.vertices[:, 0] > 5) & (bumped.vertices[:, 2] > 20)
     assert np.abs(result.heatmap[inside]).mean() > 0.5
+
+
+
+def test_mirror_point_distances_match_the_asymmetry_index_on_its_half():
+    from craniumpy_core.asymmetry import mirror_point_distances
+
+    mesh = trimesh.creation.icosphere(subdivisions=3, radius=50.0)
+    v = np.asarray(mesh.vertices).copy()
+    v[v[:, 0] < 0, 2] *= 1.08   # one side pushed out
+    mesh = trimesh.Trimesh(vertices=v, faces=mesh.faces, process=False)
+    distances = mirror_point_distances(mesh)
+    index = calculate_asymmetry(mesh).mean_asymmetry_index
+    assert distances.shape == (len(v),)
+    assert float(distances[v[:, 0] < 0].mean()) == pytest.approx(index, rel=1e-6)

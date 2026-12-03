@@ -258,16 +258,21 @@ const Viewer = forwardRef(function Viewer({ wireframe, textureEnabled, landmarks
       const name = draggingNameRef.current;
       if (!name) return;
       const down = pointerDownRef.current;
+      // start: the first move of this drag - lets the caller keep where the
+      // point was before it, for undo
+      let start = false;
       if (!draggedRef.current) {
         if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) <= 3) return;
         draggedRef.current = true;
+        start = true;
       }
       const sceneBag = sceneBagRef.current;
       const meshObject = meshStateRef.current.object;
       if (!sceneBag || !meshObject || !onDragRef.current) return;
       const ndc = pointerToNdc(event, canvas);
       const point = raycastMesh(raycasterRef.current, sceneBag.camera, ndc, meshObject);
-      if (point) onDragRef.current(name, { x: point.x, y: point.y, z: point.z });
+      if (point) onDragRef.current(name, { x: point.x, y: point.y, z: point.z }, { start });
+      else if (start) draggedRef.current = false; // nothing moved yet - the next move still starts the drag
     }
 
     function handleMouseUp() {
@@ -675,11 +680,14 @@ const Viewer = forwardRef(function Viewer({ wireframe, textureEnabled, landmarks
     // always redraws the whole group rather than diffing - cheap (a
     // handful of short line segments), and simpler than tracking which
     // measurement's line actually needs to change.
-    showFacialMeasurementLines(segments) {
+    showFacialMeasurementLines(segments, { highlightSide = null } = {}) {
       const sceneBag = sceneBagRef.current;
       if (!sceneBag) return;
       removeFacialMeasurementLines(sceneBag, facialMeasurementLinesRef.current);
-      facialMeasurementLinesRef.current = addFacialMeasurementLines(sceneBag, segments);
+      facialMeasurementLinesRef.current = addFacialMeasurementLines(sceneBag, segments, {
+        highlightSide,
+        meshObject: meshStateRef.current.object,
+      });
     },
     hideFacialMeasurementLines() {
       const sceneBag = sceneBagRef.current;

@@ -1,19 +1,34 @@
 import { useState } from "react";
-import { MEASUREMENT_TYPE_LABELS, pointCountHint, pointCountValid } from "./lib/points.js";
+import { MEASUREMENT_TYPE_LABELS, pointCountHint, pointCountValid, SIDE_LABELS } from "./lib/points.js";
 
-const TYPES = ["linear", "angular", "area"];
+const TYPES = ["linear", "angular", "area", "asymmetry"];
 
 // "Add Measurement" - a type picker, then (once a type's picked and the
 // user has ctrl-clicked enough points on the viewer - see
 // FacialWorkspace.jsx's handlePick) name/abbreviation fields and a Confirm
-// button. pendingType/pendingPointCount are owned by FacialWorkspace (the
-// points themselves live in its own `points` dict, shared with every
-// confirmed measurement) - this component is just the form chrome around
-// that shared state.
-export default function MeasurementForm({ pendingType, pendingPointCount, existingNames, existingAbbreviations, onStartType, onConfirm, onCancel }) {
-  const [name, setName] = useState("");
-  const [abbreviation, setAbbreviation] = useState("");
-  const [geodesic, setGeodesic] = useState(false);
+// button. pendingType/pendingPointCount/pendingSide are owned by
+// FacialWorkspace (the points themselves live in its own `points` dict,
+// shared with every confirmed measurement) - this component is just the
+// form chrome around that shared state. "undo last point" (or ctrl+z) takes
+// the points back one at a time, all the way to the first. `editing` is a
+// confirmed measurement opened again (its name etc. filled in) - remounted
+// per measurement, see DefinePanel's key.
+export default function MeasurementForm({
+  editing,
+  pendingType,
+  pendingPointCount,
+  pendingSide,
+  existingNames,
+  existingAbbreviations,
+  onStartType,
+  onSideChange,
+  onUndoPoint,
+  onConfirm,
+  onCancel,
+}) {
+  const [name, setName] = useState(editing?.name ?? "");
+  const [abbreviation, setAbbreviation] = useState(editing?.abbreviation ?? "");
+  const [geodesic, setGeodesic] = useState(!!editing?.geodesic);
 
   if (!pendingType) {
     return (
@@ -52,11 +67,35 @@ export default function MeasurementForm({ pendingType, pendingPointCount, existi
 
   return (
     <div className="facial-add-measurement facial-add-measurement-pending">
+      {editing && (
+        <p className="facial-editing-title">
+          editing {editing.name} ({editing.abbreviation})
+        </p>
+      )}
+      {pendingType === "asymmetry" && (
+        <div className="facial-side-choice" role="radiogroup" aria-label="half of the face">
+          <span className="hint">measure on the</span>
+          {["right", "left"].map((side) => (
+            <label key={side} className="checkbox">
+              <input type="radio" name="facial-asymmetry-side" checked={pendingSide === side} onChange={() => onSideChange(side)} />
+              {SIDE_LABELS[side]}
+            </label>
+          ))}
+        </div>
+      )}
       <p className="hint">
         {MEASUREMENT_TYPE_LABELS[pendingType]}: ctrl-click on the mesh to place points ({pointCountHint(pendingType)}) -{" "}
         {pendingPointCount} placed so far.
         {pendingType === "area" && countOk && " you can keep adding points, or confirm now to close the boundary."}
+        {pendingType === "asymmetry" &&
+          countOk &&
+          " a smooth outline runs through the points; keep adding points, or confirm to measure the asymmetry inside it."}
       </p>
+      <div className="facial-add-measurement-actions facial-undo-row">
+        <button type="button" className="button-subtle" onClick={onUndoPoint} disabled={pendingPointCount === 0} title="ctrl+z">
+          undo last point
+        </button>
+      </div>
       <label>
         name
         <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Bizygomatic width" />
@@ -78,7 +117,7 @@ export default function MeasurementForm({ pendingType, pendingPointCount, existi
           cancel
         </button>
         <button type="button" onClick={handleConfirm} disabled={!canConfirm}>
-          confirm measurement
+          {editing ? "save changes" : "confirm measurement"}
         </button>
       </div>
     </div>

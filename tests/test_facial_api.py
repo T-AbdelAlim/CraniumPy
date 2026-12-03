@@ -221,16 +221,26 @@ def test_preview_area_measurement(client, tmp_path):
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["values"]["m1"] == pytest.approx(9.0)
+    # the region is bounded by the smooth closed curve through the four
+    # corners, which bulges past the 3x3 square between them - its exact
+    # area, from a finely sampled copy of the same curve
+    from craniumpy_core.facial_measurements import smooth_closed_curve
+
+    curve = smooth_closed_curve(mesh.vertices[corner_indices], 2000)
+    x, y = curve[:, 0], curve[:, 1]
+    exact = 0.5 * abs(np.dot(x, np.roll(y, 1)) - np.dot(y, np.roll(x, 1)))
+    assert exact > 9.0
+    assert body["values"]["m1"] == pytest.approx(exact, rel=0.002)
 
     # a closed geodesic boundary loop (first == last point) plus the
     # enclosed region's own triangle soup, for the workspace's "shade the
     # measured patch of surface" overlay.
     loop = body["render_paths"]["m1"]
-    assert len(loop) > 4  # traces every mesh edge along the boundary, not just the 4 corners
-    assert loop[0] == loop[-1]
+    assert len(loop) > 4  # the sampled smooth curve, not just the 4 corners
+    assert loop[0] != loop[-1]  # closed implicitly - no repeated end point
+    assert {"x": 1.0, "y": 1.0, "z": 0.0} in loop  # passes through the landmarks
     faces = body["render_faces"]["m1"]
-    assert len(faces) % 3 == 0
+    assert len(faces) % 9 == 0  # flat x, y, z of 3 corners per triangle
     assert len(faces) > 0
 
 
@@ -480,12 +490,25 @@ def test_export_batch_produces_a_workbook_with_measurements_and_legend_sheets(cl
 
     legend_ws = wb["legend"]
     legend_header = [c.value for c in next(legend_ws.iter_rows(min_row=1, max_row=1))]
-    assert legend_header == ["name", "abbreviation", "type", "unit", "geodesic", "color"]
+    assert legend_header == ["name", "abbreviation", "type", "unit", "geodesic", "color", "side"]
     legend_row = [c.value for c in list(legend_ws.iter_rows(min_row=2, max_row=2))[0]]
     assert legend_row[0] == "Width"
     assert legend_row[1] == "W"
     swatch_cell = legend_ws.cell(row=2, column=6)
     assert swatch_cell.fill.start_color.rgb.upper().endswith("FF0000")
+
+    # the per-measurement test: two meshes are too few to test, said so
+    stats_ws = wb["statistics"]
+    stats_header = [c.value for c in next(stats_ws.iter_rows(min_row=1, max_row=1))]
+    assert stats_header[:3] == ["measurement", "unit", "n"]
+    stats_row = {h: c.value for h, c in zip(stats_header, next(stats_ws.iter_rows(min_row=2, max_row=2)))}
+    assert stats_row["measurement"] == "Width (W)"
+    assert stats_row["n"] == 2
+    assert stats_row["p"] is None
+    assert "too few values" in stats_row["note"]
+    methods = [row[0] for row in wb["methods"].iter_rows(values_only=True)]
+    assert "References" in methods
+    assert any(line and line.startswith("Grubbs FE.") for line in methods)
 
 
 def test_export_batch_includes_a_failed_sheet_when_a_file_errored(client, tmp_path):
@@ -515,3 +538,258 @@ def test_export_batch_includes_a_failed_sheet_when_a_file_errored(client, tmp_pa
 
 def test_export_unknown_batch_404s(client):
     assert client.post("/api/facial/batch/does-not-exist/export").status_code == 404
+
+
+# --- asymmetry (outlined region on one half of the face) --------------------
+
+
+def _bumped_grid(n: int = 31, spacing: float = 2.0) -> trimesh.Trimesh:
+    """a flat grid centred on x = 0 with a smooth bump on the patient's right
+    (x < 0) - the mirror image of the bump lands on flat surface, so the
+    region around the bump is clearly asymmetric and the far corner is not."""
+    mesh = _grid_mesh(n, n, spacing, offset=np.array([-(n - 1) * spacing / 2, -(n - 1) * spacing / 2, 0.0]))
+    v = np.asarray(mesh.vertices).copy()
+    v[:, 2] = 4.0 * np.exp(-((v[:, 0] + 12.0) ** 2 + v[:, 1] ** 2) / 30.0)
+    return trimesh.Trimesh(vertices=v, faces=mesh.faces, process=False)
+
+
+def _ring_points(mesh, centre, radius, n=6) -> dict:
+    tree_points = np.asarray(mesh.vertices)
+    out = {}
+    for k in range(n):
+        a = 2 * np.pi * k / n
+        target = np.array([centre[0] + radius * np.cos(a), centre[1] + radius * np.sin(a), 0.0])
+        idx = int(np.argmin(np.linalg.norm(tree_points[:, :2] - target[:2], axis=1)))
+        out[f"r{k}"] = _point(mesh, idx)
+    return out
+
+
+def test_preview_asymmetry_measurement_outlines_a_smooth_region_on_one_half(client, tmp_path):
+    mesh = _bumped_grid()
+    template_id = _load_template(client, _write_mesh(mesh, tmp_path / "t.ply"))
+    bump = _ring_points(mesh, (-12.0, 0.0), 8.0)
+    corner = {f"c{k}": p for k, p in enumerate(_ring_points(mesh, (-20.0, -20.0), 6.0).values())}
+    measurements = [
+        {"id": "bump", "name": "Bump", "abbreviation": "B", "type": "asymmetry", "point_ids": list(bump), "side": "right"},
+        {"id": "corner", "name": "Corner", "abbreviation": "C", "type": "asymmetry", "point_ids": list(corner), "side": "right"},
+    ]
+    response = client.post(
+        f"/api/facial/template/{template_id}/measurement/preview",
+        json={"template_id": template_id, "points": {**bump, **corner}, "measurements": measurements},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["value_errors"] == {}
+    assert body["values"]["bump"] > 3 * body["values"]["corner"]
+    # the outline follows the curve through the points, not 6 straight hops
+    loop = body["render_paths"]["bump"]
+    assert len(loop) > 2 * len(bump)
+    # the filled region stays on the chosen half
+    faces = np.asarray(body["render_faces"]["bump"]).reshape(-1, 3, 3)  # flat x, y, z per corner
+    assert len(faces) and (faces[:, :, 0].mean(axis=1) <= 1e-6).all()
+
+
+def test_preview_asymmetry_without_a_side_is_a_per_measurement_error(client, tmp_path):
+    mesh = _bumped_grid()
+    template_id = _load_template(client, _write_mesh(mesh, tmp_path / "t.ply"))
+    bump = _ring_points(mesh, (-12.0, 0.0), 8.0)
+    measurements = [{"id": "m", "name": "M", "abbreviation": "M", "type": "asymmetry", "point_ids": list(bump)}]
+    response = client.post(
+        f"/api/facial/template/{template_id}/measurement/preview",
+        json={"template_id": template_id, "points": bump, "measurements": measurements},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["values"]["m"] is None
+    assert "m" in response.json()["value_errors"]
+
+
+def test_batch_measures_asymmetry_per_mesh_and_exports_its_side(client, tmp_path):
+    template = _bumped_grid()
+    template_id = _load_template(client, _write_mesh(template, tmp_path / "template.ply"))
+    flat = trimesh.Trimesh(vertices=np.asarray(template.vertices) * [1, 1, 0], faces=template.faces, process=False)
+    bumped_path = _write_mesh(template, tmp_path / "bumped.ply")
+    flat_path = _write_mesh(flat, tmp_path / "flat.ply")
+    bump = _ring_points(template, (-12.0, 0.0), 8.0)
+    measurements = [
+        {"id": "m", "name": "Bump", "abbreviation": "B", "type": "asymmetry", "point_ids": list(bump), "side": "right"}
+    ]
+    response = client.post(
+        "/api/facial/batch/start",
+        json={"template_id": template_id, "mesh_paths": [bumped_path, flat_path], "points": bump, "measurements": measurements},
+    )
+    assert response.status_code == 200, response.text
+    results = {r["filename"]: r for r in response.json()["results"]}
+    # review shows the outline only - the value is left for the export
+    for r in results.values():
+        assert r["values"]["m"] is None
+        assert "m" not in r["value_errors"]
+        assert len(r["render_paths"]["m"]) > 3
+
+    import io
+
+    export = client.post(f"/api/facial/batch/{response.json()['batch_id']}/export")
+    book = load_workbook(io.BytesIO(export.content))
+    sheet = book["measurements"]
+    header = [c.value for c in sheet[1]]
+    col = next(i for i, h in enumerate(header) if h and h.startswith("Bump"))
+    exported = {row[0]: row[col] for row in sheet.iter_rows(min_row=2, values_only=True) if row[0]}
+    assert float(exported["bumped.ply"]) > 0.5
+    assert float(exported["flat.ply"]) == pytest.approx(0.0, abs=1e-4)
+    legend = book["legend"]
+    row = [c.value for c in list(legend.iter_rows(min_row=2, max_row=2))[0]]
+    assert row[2] == "asymmetry" and row[3] == "mm" and row[6] == "patient's right"
+
+
+def test_a_correction_leaves_the_asymmetry_value_for_the_next_export(client, tmp_path):
+    import io
+
+    template = _bumped_grid()
+    template_id = _load_template(client, _write_mesh(template, tmp_path / "template.ply"))
+    bumped_path = _write_mesh(template, tmp_path / "bumped.ply")
+    bump = _ring_points(template, (-12.0, 0.0), 8.0)
+    measurements = [
+        {"id": "m", "name": "Bump", "abbreviation": "B", "type": "asymmetry", "point_ids": list(bump), "side": "right"}
+    ]
+    response = client.post(
+        "/api/facial/batch/start",
+        json={"template_id": template_id, "mesh_paths": [bumped_path], "points": bump, "measurements": measurements},
+    )
+    batch_id = response.json()["batch_id"]
+
+    def exported_value():
+        sheet = load_workbook(io.BytesIO(client.post(f"/api/facial/batch/{batch_id}/export").content))["measurements"]
+        return float(list(sheet.iter_rows(min_row=2, max_row=2, values_only=True))[0][1])
+
+    before = exported_value()
+    pid, point = next(iter(bump.items()))
+    moved = {"x": point["x"] - 2.0, "y": point["y"], "z": point["z"]}
+    correction = client.post(f"/api/facial/batch/{batch_id}/correct", json={"batch_id": batch_id, "filename": "bumped.ply", "point_id": pid, "point": moved})
+    assert correction.status_code == 200, correction.text
+    assert correction.json()["values"]["m"] is None
+    assert len(correction.json()["render_paths"]["m"]) > 3
+    after = exported_value()
+    assert after > 0.5
+    assert after != pytest.approx(before, abs=1e-9)
+
+
+def test_export_folder_writes_workbook_landmarks_and_figures_named_by_the_export_id(client, tmp_path):
+    import json as _json
+
+    template = _bumped_grid()
+    template_id = _load_template(client, _write_mesh(template, tmp_path / "template.ply"))
+    paths = [_write_mesh(template, tmp_path / f"m{i}.ply") for i in range(3)]
+    bump = _ring_points(template, (-12.0, 0.0), 8.0)
+    measurements = [
+        {"id": "m", "name": "Bump", "abbreviation": "B", "type": "asymmetry", "point_ids": list(bump), "side": "right"}
+    ]
+    batch = client.post(
+        "/api/facial/batch/start",
+        json={"template_id": template_id, "mesh_paths": paths, "points": bump, "measurements": measurements},
+    ).json()
+    out = tmp_path / "exports"
+    out.mkdir()
+    response = client.post(
+        f"/api/facial/batch/{batch['batch_id']}/export-folder",
+        json={"dest_dir": str(out), "figures": True, "figure_kind": "both"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    eid = body["export_id"]
+    folder = out / eid  # named by the id when no name is given
+    assert body["saved_to"] == str(folder)
+    assert (folder / f"facial_measurements_{eid}.xlsx").is_file()
+    landmarks = _json.loads((folder / f"landmarks_{eid}.json").read_text(encoding="utf-8"))
+    assert landmarks["format"] == "craniumpy-facial-landmarks" and landmarks["export_id"] == eid
+    assert set(landmarks["files"]) == {"m0.ply", "m1.ply", "m2.ply"}
+    assert landmarks["measurements"][0]["side"] == "right"
+    figures = folder / f"figures_{eid}"
+    assert sorted(p.name for p in figures.glob("*.png")) == [f"m{i}_both_{eid}.png" for i in range(3)]
+    assert [p.name for p in (figures / "overview").glob("*.png")] == [f"overview_{eid}_01.png"]
+
+    # a name of its own, and no figures
+    named = client.post(
+        f"/api/facial/batch/{batch['batch_id']}/export-folder",
+        json={"dest_dir": str(out), "folder_name": "my export", "figures": False},
+    ).json()
+    assert named["saved_to"] == str(out / "my-export")
+    assert not any("figures_" in f for f in named["files"])
+
+    # one colour range for the whole batch, shown before export; an export
+    # can set its own
+    vrange = client.get(f"/api/facial/batch/{batch['batch_id']}/heatmap-range")
+    assert vrange.status_code == 200, vrange.text
+    assert vrange.json()["max"] > 0 and vrange.json()["min"] == pytest.approx(-vrange.json()["max"])
+    custom = client.post(
+        f"/api/facial/batch/{batch['batch_id']}/export-folder",
+        json={"dest_dir": str(out), "folder_name": "custom", "figure_kind": "heatmap", "heatmap_min": -0.5, "heatmap_max": 1.0},
+    )
+    assert custom.status_code == 200, custom.text
+    assert any(f.startswith(f"figures_{eid}/overview/") for f in custom.json()["files"])
+    bad = client.post(
+        f"/api/facial/batch/{batch['batch_id']}/export-folder",
+        json={"dest_dir": str(out), "folder_name": "bad", "figure_kind": "heatmap", "heatmap_min": 1.0, "heatmap_max": 0.5},
+    )
+    assert bad.status_code == 400
+
+
+def test_corrected_points_from_a_landmarks_file_are_applied_to_the_same_files(client, tmp_path):
+    mesh = _grid_mesh(6, 6)
+    template_id = _load_template(client, _write_mesh(mesh, tmp_path / "t.ply"))
+    paths = [_write_mesh(mesh, tmp_path / "a.ply"), _write_mesh(mesh, tmp_path / "b.ply")]
+    points = {"p0": _point(mesh, _vidx(6, 0, 0)), "p1": _point(mesh, _vidx(6, 3, 0))}
+    measurements = [{"id": "m1", "name": "Width", "abbreviation": "W", "type": "linear", "point_ids": ["p0", "p1"]}]
+    moved = _point(mesh, _vidx(6, 5, 0))
+    response = client.post(
+        "/api/facial/batch/start",
+        json={
+            "template_id": template_id, "mesh_paths": paths, "points": points, "measurements": measurements,
+            "point_overrides": {"a.ply": {"p1": moved}},
+        },
+    )
+    assert response.status_code == 200, response.text
+    results = {r["filename"]: r for r in response.json()["results"]}
+    assert results["a.ply"]["values"]["m1"] == pytest.approx(5.0)
+    assert results["b.ply"]["values"]["m1"] == pytest.approx(3.0)
+
+
+def test_a_point_put_back_on_its_template_vertex_is_no_longer_a_correction(client, tmp_path):
+    from api.routers.facial import _batch_cache
+
+    batch_id, path_a, _b = _start_simple_batch(client, tmp_path)
+    mesh_a = trimesh.load(path_a, process=False, force="mesh")
+
+    def move(vertex):
+        p = mesh_a.vertices[vertex]
+        response = client.post(
+            f"/api/facial/batch/{batch_id}/correct",
+            json={"batch_id": batch_id, "filename": "patient_a.ply", "point_id": "p1",
+                  "point": {"x": float(p[0]), "y": float(p[1]), "z": float(p[2])}},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    template_vertex = _batch_cache[batch_id]["vertex_index_by_point"]["p1"]
+    move(_vidx(4, 1, 0))
+    assert "p1" in _batch_cache[batch_id]["vertex_overrides"]["patient_a.ply"]
+    body = move(template_vertex)
+    assert "p1" not in _batch_cache[batch_id]["vertex_overrides"]["patient_a.ply"]
+    assert body["values"]["m1"] == pytest.approx(3.0)
+
+
+def test_export_folder_with_a_file_open_elsewhere_says_to_close_it(client, tmp_path, monkeypatch):
+    import pathlib
+
+    batch_id, _a, _b = _start_simple_batch(client, tmp_path)
+
+    def locked(self, data):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(pathlib.Path, "write_bytes", locked)
+    response = client.post(
+        f"/api/facial/batch/{batch_id}/export-folder",
+        json={"dest_dir": str(tmp_path), "figures": False},
+    )
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail.startswith("couldn't write facial_measurements_")
+    assert "close the files of this export" in detail

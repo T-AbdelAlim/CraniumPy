@@ -90,6 +90,7 @@ function toApiMeasurement(m) {
     point_ids: m.pointIds,
     geodesic: !!m.geodesic,
     color: m.color,
+    side: m.type === "asymmetry" ? m.side ?? null : null,
   };
 }
 
@@ -98,7 +99,9 @@ function toApiMeasurement(m) {
 // machinery (per-mesh work is cheap, topology is cached/reused per
 // template). never throws on one bad file - check each result's own
 // status/error instead.
-export async function startFacialBatch(templateId, meshPaths, points, measurements) {
+// pointOverrides: {filename: {pointId: point}} - points corrected in an
+// earlier session (from a loaded landmarks file), for files of that name.
+export async function startFacialBatch(templateId, meshPaths, points, measurements, pointOverrides = {}) {
   const response = await fetch("/api/facial/batch/start", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -107,6 +110,7 @@ export async function startFacialBatch(templateId, meshPaths, points, measuremen
       mesh_paths: meshPaths,
       points,
       measurements: measurements.map(toApiMeasurement),
+      point_overrides: pointOverrides,
     }),
   });
   if (!response.ok) throw new Error(await response.text());
@@ -143,6 +147,56 @@ export async function correctFacialLandmark(batchId, filename, pointId, point) {
 // file errored) - see api/routers/facial.py's export_batch. this exact
 // file is also what the Cohort workspace later loads as an attached
 // dataset (see api/cohort.js's own facial-measurements load calls).
+// the export written to disk (desktop): destDir/folderName (default: the
+// export id) with the workbook, the landmarks file and, with figures, the
+// figures folder - see api/routers/facial.py's export_batch_folder.
+// heatmapRange: {min, max} in mm for every heatmap of the export, or null
+// for the batch's own (getFacialHeatmapRange)
+export async function exportFacialBatchFolder(
+  batchId,
+  { destDir = "", folderName = null, figures = true, figureKind = "measurements", heatmapRange = null },
+) {
+  const response = await fetch(`/api/facial/batch/${batchId}/export-folder`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      dest_dir: destDir,
+      folder_name: folderName,
+      figures,
+      figure_kind: figureKind,
+      heatmap_min: heatmapRange?.min ?? null,
+      heatmap_max: heatmapRange?.max ?? null,
+    }),
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    let detail = text;
+    try {
+      detail = JSON.parse(text).detail ?? text;
+    } catch {
+      // not json - the text as it is
+    }
+    throw new Error(typeof detail === "string" ? detail : text);
+  }
+  const data = await response.json();
+  return { savedTo: data.saved_to, exportId: data.export_id, files: data.files };
+}
+
+// the colour range (mm) every asymmetry heatmap of the batch is drawn with
+// by default - over all its meshes together. the first call mirrors every
+// mesh (about a second each); the export reuses those fits.
+export async function getFacialHeatmapRange(batchId) {
+  const response = await fetch(`/api/facial/batch/${batchId}/heatmap-range`);
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
+// the id an export of this batch is named by - the same rule as the
+// server's export_id
+export function facialExportId(batchId) {
+  return (batchId ?? "").replace(/-/g, "").slice(0, 8);
+}
+
 export async function downloadFacialBatchExport(batchId) {
   await downloadPost(`/api/facial/batch/${batchId}/export`, {}, "facial_measurements.xlsx");
 }
