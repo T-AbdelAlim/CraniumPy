@@ -161,6 +161,17 @@ def test_resample_mesh_noop_when_already_small():
     assert len(resampled.vertices) == len(mesh.vertices)
 
 
+def test_resample_mesh_noop_when_already_under_the_face_target():
+    # an open mesh with more than n_vertices vertices but fewer than
+    # 2 * n_vertices faces - this used to raise in the decimation
+    sphere = trimesh.creation.icosphere(subdivisions=4)
+    half = sphere.slice_plane([0, 0, 0], [0, 1, 0])
+    n = len(half.faces) // 2 + 1
+    assert len(half.vertices) > n
+    resampled = resample_mesh(half, n_vertices=n)
+    assert len(resampled.faces) == len(half.faces)
+
+
 def test_resample_mesh_noop_above_500k_vertices():
     huge = trimesh.creation.icosphere(subdivisions=8)
     assert len(huge.vertices) > 500_000

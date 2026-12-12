@@ -19,6 +19,7 @@ import trimesh
 
 from craniumpy_core.craniometrics import (
     SliceProfile,
+    _circumference_cm,
     _ear_top_height,
     _select_forehead_half,
     _select_slice_index,
@@ -61,6 +62,16 @@ def test_cephalic_index_matches(measurements, baseline):
 
 def test_circumference_matches(measurements, baseline):
     assert measurements.circumference_cm == pytest.approx(baseline["circumference_cm"], rel=0.02)
+
+
+def test_circumference_is_the_closed_loop():
+    # few, widely spaced points on purpose: leaving out the step from the
+    # last point back to the first costs several mm here
+    sides = 36
+    prism = trimesh.creation.cylinder(radius=80.0, height=100.0, sections=sides)
+    prism.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+    perimeter_cm = sides * 2 * 8.0 * np.sin(np.pi / sides)
+    assert _circumference_cm(prism, 0.0) == pytest.approx(perimeter_cm, abs=0.06)
 
 
 def test_volume_matches(measurements):

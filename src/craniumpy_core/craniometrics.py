@@ -156,8 +156,10 @@ def hc_slice_polygon(mesh: trimesh.Trimesh, y: float) -> np.ndarray | None:
 
 def _circumference_cm(mesh: trimesh.Trimesh, y: float) -> float:
     """head circumference at height y. sorts the slice points by angle then sums
-    up the chord distance between neighbors - same approximation the old app used,
-    not a true arc length but close enough."""
+    up the chord distance between neighbors, the last point back to the first
+    included - the old app left that last step out, which made the circumference
+    one point spacing (up to about 3 mm) too short. still chords, not a true arc
+    length, but close enough."""
     pts = hc_slice_polygon(mesh, y)
     if pts is None:
         return 0.0
@@ -165,8 +167,8 @@ def _circumference_cm(mesh: trimesh.Trimesh, y: float) -> float:
     rho = np.hypot(pts[:, 0], pts[:, 2])
     phi = np.arctan2(pts[:, 2], pts[:, 0])
 
-    rho1, rho2 = rho[:-1], rho[1:]
-    phi1, phi2 = phi[:-1], phi[1:]
+    rho1, rho2 = rho, np.roll(rho, -1)
+    phi1, phi2 = phi, np.roll(phi, -1)
     chord = np.sqrt(np.clip(rho1 ** 2 + rho2 ** 2 - 2 * rho1 * rho2 * np.cos(phi1 - phi2), 0, None))
     return round(float(chord.sum()) / 10, 1)
 

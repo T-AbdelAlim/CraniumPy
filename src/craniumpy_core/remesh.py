@@ -406,6 +406,11 @@ def resample_mesh(mesh: trimesh.Trimesh, n_vertices: int, method: ResampleMethod
 
     if method == "quadric":
         target_faces = max(4, n_vertices * 2)
+        # an open mesh has a bit less than 2 faces per vertex, so one just
+        # above n_vertices can already be under the target - the decimation
+        # raises on that instead of leaving the mesh alone
+        if len(mesh.faces) <= target_faces:
+            return mesh
         with _decimation_lock:
             return mesh.simplify_quadric_decimation(face_count=target_faces)
 
