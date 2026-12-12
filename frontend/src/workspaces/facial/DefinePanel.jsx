@@ -30,6 +30,9 @@ export default function DefinePanel({
   onCancelPending,
   onRemoveMeasurement,
   onEditMeasurement,
+  hiddenIds,
+  onToggleVisible,
+  onToggleAllVisible,
   canProceedToBatch,
   onProceedToBatch,
   onSaveList,
@@ -38,6 +41,7 @@ export default function DefinePanel({
   listStatus,
 }) {
   const listInputRef = useRef(null);
+  const hiddenCount = measurements.filter((m) => hiddenIds.includes(m.id)).length;
 
   async function handleListFile(event) {
     const file = event.target.files?.[0];
@@ -91,12 +95,28 @@ export default function DefinePanel({
             onConfirm={onConfirmMeasurement}
             onCancel={onCancelPending}
           />
+          {measurements.length > 0 && (
+            <label className="checkbox facial-show-all">
+              <input
+                type="checkbox"
+                checked={hiddenCount === 0}
+                ref={(el) => {
+                  if (el) el.indeterminate = hiddenCount > 0 && hiddenCount < measurements.length;
+                }}
+                onChange={onToggleAllVisible}
+              />
+              show all on the template
+              {hiddenCount > 0 && <span className="hint">({hiddenCount} hidden, still measured)</span>}
+            </label>
+          )}
           <MeasurementLegend
             measurements={measurements}
             values={measurementValues}
             valueErrors={measurementValueErrors}
             onRemove={onRemoveMeasurement}
             onEdit={onEditMeasurement}
+            hiddenIds={hiddenIds}
+            onToggleVisible={onToggleVisible}
           />
           <div className="facial-list-io">
             <button type="button" className="button-subtle" onClick={onSaveList} disabled={measurements.length === 0}>

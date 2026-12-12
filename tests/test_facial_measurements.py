@@ -405,3 +405,60 @@ def test_an_outline_traced_on_the_template_lands_at_the_same_place_on_a_register
     untouched = np.r_[0 : per_segment + 1, 3 * per_segment + 1 : len(curve)]
     assert np.allclose(shifted[untouched], curve[untouched])
     assert np.allclose(shifted[2 * per_segment], bumped.vertices[moved[2]], atol=1e-6)
+
+
+def test_half_face_region_is_exactly_one_half_also_where_the_midline_cuts_faces():
+    from craniumpy_core.facial_measurements import half_face_region, smooth_region_area
+
+    mesh = _centred_grid(20)  # x from -9.5 to 9.5: the midline runs through faces
+    total = float(mesh.area)
+    for side in ("right", "left"):
+        half = half_face_region(mesh, side)
+        assert len(half.part_faces) > 0
+        assert smooth_region_area(mesh, half) == pytest.approx(total / 2)
+        tris = half.triangles(mesh)
+        x = tris.mean(axis=1)[:, 0]
+        assert (x <= 1e-9).all() if side == "right" else (x >= -1e-9).all()
+
+
+def test_region_asymmetry_summary_against_its_half_of_the_face():
+    from craniumpy_core.facial_measurements import (
+        build_smooth_boundary,
+        region_asymmetry_summary,
+        smooth_region,
+        smooth_region_area,
+    )
+
+    nx = 21
+    mesh = _centred_grid(nx)
+    ring = [_vertex_index(nx, i, j) for i, j in ((2, 10), (10, 2), (18, 10), (10, 18))]
+    region = smooth_region(mesh, build_smooth_boundary(mesh, build_topology(mesh), ring), ring, "right")
+    half_area = float(mesh.area) / 2
+
+    # the same distance everywhere: the region holds exactly its share of the surface
+    flat = region_asymmetry_summary(mesh, region, np.full(len(mesh.vertices), 2.0), "right")
+    assert flat.mean == pytest.approx(2.0) and flat.half_mean == pytest.approx(2.0)
+    assert flat.surface_pct == pytest.approx(100 * smooth_region_area(mesh, region) / half_area)
+    assert flat.share_pct == pytest.approx(flat.surface_pct)
+    assert flat.index == pytest.approx(1.0)
+
+    # the asymmetry concentrated inside the region: a larger share
+    inside_vertices = np.unique(np.asarray(mesh.faces)[region.full_faces])
+    distances = np.isin(np.arange(len(mesh.vertices)), inside_vertices).astype(float)
+    concentrated = region_asymmetry_summary(mesh, region, distances, "right")
+    assert concentrated.share_pct > flat.share_pct
+    assert concentrated.mean > concentrated.half_mean
+    assert concentrated.index == pytest.approx(concentrated.share_pct / concentrated.surface_pct)
+    doubled = region_asymmetry_summary(mesh, region, 2 * distances, "right")
+    assert doubled.index == pytest.approx(concentrated.index)  # no unit: the scale drops out
+    assert concentrated.size_norm_pct == pytest.approx(100 * concentrated.mean / half_area**0.5)
+    assert concentrated.half_size_norm_pct == pytest.approx(100 * concentrated.half_mean / half_area**0.5)
+
+    # the same shape 20% larger: more mm, the same size-normalised values
+    larger = mesh.copy()
+    larger.apply_scale(1.2)
+    region = smooth_region(larger, build_smooth_boundary(larger, build_topology(larger), ring), ring, "right")
+    grown = region_asymmetry_summary(larger, region, 1.2 * distances, "right")
+    assert grown.mean == pytest.approx(1.2 * concentrated.mean)
+    assert grown.size_norm_pct == pytest.approx(concentrated.size_norm_pct)
+    assert grown.half_size_norm_pct == pytest.approx(concentrated.half_size_norm_pct)

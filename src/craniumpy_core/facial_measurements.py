@@ -627,11 +627,10 @@ def smooth_region_area(mesh: trimesh.Trimesh, region: SmoothRegion) -> float:
     return float(area_faces[region.full_faces].sum() + (area_faces[region.part_faces] * region.part_fraction).sum())
 
 
-def smooth_region_asymmetry(mesh: trimesh.Trimesh, region: SmoothRegion, mirror_distances: np.ndarray, side: str) -> float:
-    """the asymmetry of an outlined region: the area-weighted mean distance
-    (mm) to the face's aligned mirror image (asymmetry.
-    mirror_point_distances, linear over each triangle - so a piece's mean
-    is the value at its centre) over the region, on the chosen half."""
+def _region_integral(mesh: trimesh.Trimesh, region: SmoothRegion, mirror_distances: np.ndarray) -> tuple[float, float]:
+    """(area in mm2, integral of the mirror distance in mm3) over a region -
+    the distance is linear over each triangle, so a piece's mean is the
+    value at its centre."""
     d = np.asarray(mirror_distances)
     faces = np.asarray(mesh.faces)
     area_faces = np.asarray(mesh.area_faces)
@@ -639,10 +638,87 @@ def smooth_region_asymmetry(mesh: trimesh.Trimesh, region: SmoothRegion, mirror_
     full_value = d[faces[region.full_faces]].mean(axis=1)
     part_weight = area_faces[region.part_faces] * region.part_fraction
     part_value = (region.part_bary.mean(axis=1) * d[faces[region.part_faces]]).sum(axis=1)
-    total = full_weight.sum() + part_weight.sum()
-    if total <= 0:
+    area = float(full_weight.sum() + part_weight.sum())
+    return area, float((full_weight * full_value).sum() + (part_weight * part_value).sum())
+
+
+def smooth_region_asymmetry(mesh: trimesh.Trimesh, region: SmoothRegion, mirror_distances: np.ndarray, side: str) -> float:
+    """the asymmetry of an outlined region: the area-weighted mean distance
+    (mm) to the face's aligned mirror image (asymmetry.
+    mirror_point_distances) over the region, on the chosen half."""
+    area, integral = _region_integral(mesh, region, mirror_distances)
+    if area <= 0:
         raise ValueError(f"the outlined region has no surface on the patient's {side} half of the face")
-    return float(((full_weight * full_value).sum() + (part_weight * part_value).sum()) / total)
+    return integral / area
+
+
+def half_face_region(mesh: trimesh.Trimesh, side: str) -> SmoothRegion:
+    """the whole of one half of the face (the patient's `side`) as a
+    SmoothRegion: faces entirely on that half, and the part of each face
+    the midline runs through."""
+    verts = np.asarray(mesh.vertices)
+    faces = np.asarray(mesh.faces)
+    x = verts[faces][..., 0]  # (F, 3)
+    on = _on_side(x, side)
+    full = np.flatnonzero(on.all(axis=1))
+    part_faces, part_bary, part_fraction = [], [], []
+    for row in np.flatnonzero(on.any(axis=1) & ~on.all(axis=1)):
+        poly = _cut_face(np.eye(3), x[row], side)
+        for k in range(1, len(poly) - 1):
+            piece = np.array([poly[0], poly[k], poly[k + 1]])
+            share = abs(np.linalg.det(piece[1:, 1:] - piece[0, 1:]))
+            if share > 1e-12:
+                part_faces.append(row)
+                part_bary.append(piece)
+                part_fraction.append(share)
+    return SmoothRegion(
+        curve=np.zeros((0, 3)),
+        full_faces=full,
+        part_faces=np.asarray(part_faces, dtype=int),
+        part_bary=np.asarray(part_bary, dtype=float).reshape(-1, 3, 3),
+        part_fraction=np.asarray(part_fraction, dtype=float),
+    )
+
+
+@dataclass
+class RegionAsymmetry:
+    """an asymmetry region against the half of the face it lies on (the
+    patient's side - 100%): how much of that half was selected, the
+    region's own mean asymmetry, the half's, and which part of the half's
+    total asymmetry (the integral of the mirror distance over its surface)
+    lies inside the region. index is the dimensionless one: the region's mean
+    over the half's (the same as share / surface) - 1 when the region is as
+    asymmetric as its half on average, 2 when twice as much. size_norm_pct
+    and half_size_norm_pct are the two means as a percentage of the face's
+    size, the square root of the half's surface area: the same shape at
+    another size keeps the same value, where mm grow along with the face.
+    Only comparable between meshes that cover the same part of the face."""
+
+    mean: float  # mm, over the region
+    surface_pct: float  # region area / half-face area * 100
+    half_mean: float  # mm, over the whole half
+    share_pct: float  # region integral / half-face integral * 100
+    index: float  # mean / half_mean
+    size_norm_pct: float  # mean / sqrt(half-face area) * 100
+    half_size_norm_pct: float  # half_mean / sqrt(half-face area) * 100
+
+
+def region_asymmetry_summary(
+    mesh: trimesh.Trimesh, region: SmoothRegion, mirror_distances: np.ndarray, side: str
+) -> RegionAsymmetry:
+    area, integral = _region_integral(mesh, region, mirror_distances)
+    if area <= 0:
+        raise ValueError(f"the outlined region has no surface on the patient's {side} half of the face")
+    half_area, half_integral = _region_integral(mesh, half_face_region(mesh, side), mirror_distances)
+    return RegionAsymmetry(
+        mean=integral / area,
+        surface_pct=100.0 * area / half_area if half_area > 0 else float("nan"),
+        half_mean=half_integral / half_area if half_area > 0 else float("nan"),
+        share_pct=100.0 * integral / half_integral if half_integral > 0 else float("nan"),
+        index=(integral / area) / (half_integral / half_area) if half_integral > 0 else float("nan"),
+        size_norm_pct=100.0 * (integral / area) / half_area**0.5 if half_area > 0 else float("nan"),
+        half_size_norm_pct=100.0 * (half_integral / half_area) / half_area**0.5 if half_area > 0 else float("nan"),
+    )
 
 
 def compute_measurement(

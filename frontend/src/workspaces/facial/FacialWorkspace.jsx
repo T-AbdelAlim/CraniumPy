@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import DefinePanel from "./DefinePanel.jsx";
 import BatchFailuresSummary from "./BatchFailuresSummary.jsx";
 import BatchPicker from "./BatchPicker.jsx";
@@ -63,6 +63,9 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
   // measurement id (see handlePick, the define-phase segments effect below).
   const [pendingRenderPath, setPendingRenderPath] = useState(null);
   const [pendingRenderFaces, setPendingRenderFaces] = useState(null);
+  // measurements switched off on the template while defining, to keep it
+  // clear for the next one - display only, they're still measured
+  const [hiddenIds, setHiddenIds] = useState([]);
   const [activeTab, setActiveTab] = useState(initialSnapshot?.activeTab ?? "define");
   const [batchId, setBatchId] = useState(initialSnapshot?.batchId ?? null);
   const [batchResults, setBatchResults] = useState(initialSnapshot?.batchResults ?? []);
@@ -399,6 +402,7 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
     const list = measurementsRef.current;
     const index = list.findIndex((m) => m.id === id);
     if (index < 0) return;
+    setHiddenIds((prev) => prev.filter((hid) => hid !== id)); // in view while and after editing
     const measurement = list[index];
     const snapshot = {};
     for (const pid of measurement.pointIds) if (pointsRef.current[pid]) snapshot[pid] = pointsRef.current[pid];
@@ -469,6 +473,16 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
     }
   }
 
+  function handleToggleVisible(id) {
+    setHiddenIds((prev) => (prev.includes(id) ? prev.filter((hid) => hid !== id) : [...prev, id]));
+  }
+
+  // everything off when all are shown, otherwise everything back on
+  function handleToggleAllVisible() {
+    const anyHidden = measurements.some((m) => hiddenIds.includes(m.id));
+    setHiddenIds(anyHidden ? [] : measurements.map((m) => m.id));
+  }
+
   function handleRemoveMeasurement(id) {
     const removed = measurements.find((m) => m.id === id);
     const remaining = measurements.filter((m) => m.id !== id);
@@ -517,9 +531,10 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
   // sequence around).
   useEffect(() => {
     if (!defineViewerRef.current) return;
+    const shown = measurements.filter((m) => !hiddenIds.includes(m.id));
     const displayMeasurements = pendingMeasurement
       ? [
-          ...measurements,
+          ...shown,
           {
             id: null,
             pointIds: pendingMeasurement.pointIds,
@@ -528,7 +543,7 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
             color: pendingMeasurement.editing?.measurement.color ?? colorForMeasurement(measurements.length),
           },
         ]
-      : measurements;
+      : shown;
     const segments = displayMeasurements
       .map((m) => ({
         type: m.type,
@@ -543,7 +558,7 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
     // face is greyed out and see-through, with the midplane between them
     const highlightSide = pendingMeasurement?.type === "asymmetry" ? pendingMeasurement.side : null;
     defineViewerRef.current.showFacialMeasurementLines(segments, { highlightSide });
-  }, [measurements, points, pendingMeasurement, measurementRenderPaths, measurementRenderFaces, pendingRenderPath, pendingRenderFaces]);
+  }, [measurements, hiddenIds, points, pendingMeasurement, measurementRenderPaths, measurementRenderFaces, pendingRenderPath, pendingRenderFaces]);
 
   // batch-review connecting lines - same reasoning, driven by the active
   // file's own already-fetched landmark points.
@@ -613,6 +628,7 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
     commitPoints(loaded.points);
     nextPointIndexRef.current = maxPointIndex(loaded.points) + 1;
     setMeasurements(loaded.measurements);
+    setHiddenIds([]);
     setFileCorrections(loaded.corrections);
     setMeasurementValues({});
     setMeasurementValueErrors({});
@@ -758,6 +774,15 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
     for (const pid of pendingMeasurement.pointIds) if (!(pid in landmarkColorByPoint)) landmarkColorByPoint[pid] = pendingColor;
   }
 
+  // a point stays as long as anything shown uses it
+  const shownPointIds = new Set(measurements.filter((m) => !hiddenIds.includes(m.id)).flatMap((m) => m.pointIds));
+  for (const pid of pendingMeasurement?.pointIds ?? []) shownPointIds.add(pid);
+  const shownPoints = useMemo(
+    () => Object.fromEntries(Object.entries(points).filter(([pid]) => shownPointIds.has(pid))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [points, measurements, hiddenIds, pendingMeasurement],
+  );
+
   const okCount = batchResults.filter((r) => r.status === "ok").length;
 
   return (
@@ -779,7 +804,7 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
         <div style={{ display: activeTab === "define" ? undefined : "none" }}>
           <DefinePanel
             viewerRef={defineViewerRef}
-            points={points}
+            points={shownPoints}
             landmarkColorByPoint={landmarkColorByPoint}
             onPick={handlePick}
             onDrag={handleDrag}
@@ -798,6 +823,9 @@ export default function FacialWorkspace({ onSnapshotChange, initialSnapshot }) {
             onCancelPending={handleCancelPending}
             onRemoveMeasurement={handleRemoveMeasurement}
             onEditMeasurement={handleEditMeasurement}
+            hiddenIds={hiddenIds}
+            onToggleVisible={handleToggleVisible}
+            onToggleAllVisible={handleToggleAllVisible}
             canProceedToBatch={measurements.length > 0}
             onProceedToBatch={() => setActiveTab("batch")}
             onSaveList={handleSaveList}

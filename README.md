@@ -29,6 +29,7 @@
     * [Demo cohort](#demo-cohort)
   * [Longitudinal workspace](#longitudinal-workspace)
   * [Facial Anthropometrics workspace](#facial-anthropometrics-workspace)
+    * [Local asymmetry](#local-asymmetry)
   * [Mean Shape workspace](#mean-shape-workspace)
   * [Running it from source](#running-it-from-source)
   * [Known issues](#known-issues)
@@ -162,6 +163,8 @@ Mirrors a registered mesh across the midline and measures per-vertex distance to
 
 The heatmap and the index describe opposite halves by default, a quirk carried over from the original algorithm (see `src/craniumpy_core/asymmetry.py`).
 
+For the asymmetry of one region of the face, see [Local asymmetry](#local-asymmetry).
+
 ### Mesh cleanup
 Resampling to a target vertex count (optional, default 10000) is one part of what "run pipeline" does - see [Registration and clipping](#registration-and-clipping) above for the rest (repair, clip, center-of-mass correction). The measurement algorithm was validated at 10000 vertices.
 
@@ -233,7 +236,19 @@ Purely a viewer over meshes you've already processed elsewhere - it doesn't run 
 
 ## Facial Anthropometrics workspace
 
-Define your own point-to-point measurements - linear (straight or shortest-distance-along-the-surface), angular, or an enclosed surface area - by ctrl-clicking landmarks directly on a template mesh, the same picking interaction the Per-patient workspace uses. Once a measurement set is defined, batch-extract it across as many already-NICP-registered patient meshes as you like (pick files/folders, or drag-and-drop), with a per-mesh review step to correct any landmark before the values are finalized, then export everything to a single Excel workbook (one row per mesh, units on every column, plus a legend sheet).
+Define your own point-to-point measurements - linear (straight or shortest-distance-along-the-surface), angular, an enclosed surface area, or the asymmetry of an outlined region - by ctrl-clicking landmarks directly on a template mesh, the same picking interaction the Per-patient workspace uses. Once a measurement set is defined, batch-extract it across as many already-NICP-registered patient meshes as you like (pick files/folders, or drag-and-drop), with a per-mesh review step to correct any landmark before the values are finalized, then export everything to a single Excel workbook (one row per mesh, units on every column, plus a legend sheet). Measurements you already defined can be hidden on the template to keep it clear for the next one - they are still measured.
+
+### Local asymmetry
+Outline a region on the patient's right or left half of the face, and its asymmetry is compared with that whole half. Distances are to the aligned mirror image of the face, averaged over the surface and without direction, so outward and inward differences add up. The mean asymmetry is on the measurements sheet; the rest is on an asymmetry sheet of its own:
+
+* **Mean asymmetry** (mm) - the average distance between the region and its mirror image.
+* **Size-normalised asymmetry** (%) - the mean asymmetry divided by the size of the face (the square root of that half's surface area). The same shape gives the same value at any size, for comparing ages or following a child during growth.
+* **Area** (%) - how much of that half's surface the region covers.
+* **Share** (%) - how much of that half's total asymmetry lies in the region.
+* **Asymmetry index** (no unit) - the region's mean asymmetry divided by that of the half. 1 is as asymmetric as the half on average, 2 is twice as much. It tells where the asymmetry is, not how large it is.
+* **Right/left half** (mm and size-normalised %) - the same mean asymmetry over the whole half, as the reference for its regions.
+
+The size-normalised values only compare between meshes that cover the same part of the face. The exported heatmaps do show direction: red lies further out than the mirror image, blue further in.
 
 ## Mean Shape workspace
 

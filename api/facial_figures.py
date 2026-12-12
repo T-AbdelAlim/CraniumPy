@@ -1,8 +1,9 @@
 """figures for the Facial Anthropometrics export: one front view per mesh -
-clean, with its measurements drawn on, with its asymmetry heatmap, or both -
-and overview sheets of up to 4x4 of them. every heatmap of a batch is drawn
-on one colour range (the batch's own, or one set for the export), so the
-overview sheets carry a single colour bar.
+clean, with its measurements drawn on, or with its asymmetry heatmap (the
+full one, or a measurement's region alone) - and overview sheets of up to
+4x4 of them. every heatmap of a batch is drawn on one colour range (the
+batch's own, or one set for the export), so the figures compare and an
+overview sheet carries a single colour bar.
 
 the mesh is drawn shaded (a light from the front, slightly above and to the
 side) in the viewer's own mesh colour, triangles painted back to front by
@@ -26,8 +27,9 @@ from matplotlib.collections import PolyCollection
 from matplotlib.colors import Normalize, TwoSlopeNorm, to_rgb
 from matplotlib.figure import Figure
 from matplotlib.image import imread
+from PIL import Image
 
-FIGURE_KINDS = ("measurements", "heatmap", "both", "clean")
+HEATMAP_CMAP = "bwr"  # as in the viewer
 
 MESH_COLOR = np.array(to_rgb("#e8d9c0"))  # the viewer's own mesh colour (three/meshDisplay.js)
 BACKGROUND = "white"
@@ -40,13 +42,10 @@ OVERVIEW_GRID = 4  # at most 4 x 4 figures per overview sheet
 OVERVIEW_TILE_DPI = 110
 
 
-def _shaded_face_colors(mesh: trimesh.Trimesh, vertex_rgb: np.ndarray) -> np.ndarray:
-    """(F, 3) colour per face: the mean of its corners' colours, lit by
-    LIGHT (two-sided, so the winding of the faces doesn't matter)."""
-    faces = np.asarray(mesh.faces)
-    normals = np.asarray(mesh.face_normals)
-    light = AMBIENT + (1.0 - AMBIENT) * np.abs(normals @ LIGHT)
-    return np.clip(vertex_rgb[faces].mean(axis=1) * light[:, None], 0.0, 1.0)
+def _face_light(mesh: trimesh.Trimesh) -> np.ndarray:
+    """(F,) how much of LIGHT each face gets (two-sided, so the winding of
+    the faces doesn't matter)."""
+    return AMBIENT + (1.0 - AMBIENT) * np.abs(np.asarray(mesh.face_normals) @ LIGHT)
 
 
 def heatmap_norm(vrange: tuple[float, float]) -> Normalize:
@@ -57,15 +56,6 @@ def heatmap_norm(vrange: tuple[float, float]) -> Normalize:
     if low < 0 < high:
         return TwoSlopeNorm(0.0, low, high)
     return Normalize(low, high)
-
-
-def _heatmap_vertex_colors(heatmap: np.ndarray, vrange: tuple[float, float]) -> np.ndarray:
-    """the asymmetry heatmap on the mesh colour: the same blue-white-red
-    scale as the viewer; the zeroed half (see craniumpy_core.asymmetry)
-    keeps the plain mesh colour."""
-    rgb = colormaps["bwr"](heatmap_norm(vrange)(np.clip(heatmap, *vrange)))[:, :3]
-    rgb[heatmap == 0] = MESH_COLOR
-    return rgb
 
 
 def _measurement_overlays(ax, measurements, result) -> None:
@@ -103,66 +93,110 @@ def _measurement_overlays(ax, measurements, result) -> None:
             ax.scatter([p.x], [p.y], s=22, color=color, edgecolors="white", linewidths=0.8, zorder=6)
 
 
-def face_figure_png(
-    mesh: trimesh.Trimesh,
-    kind: str,
-    *,
-    measurements=(),
-    result=None,
-    heatmap: np.ndarray | None = None,
-    vrange: tuple[float, float] | None = None,
-    colorbar: bool = True,
-    dpi: int = FIGURE_DPI,
-) -> bytes:
-    """one front-view figure of a mesh. kind is one of FIGURE_KINDS;
-    "heatmap" and "both" need heatmap and vrange, the (low, high) mm colour
-    range (one for a whole export, so the figures compare), "measurements"
-    and "both" need the measurements and the batch result they were
-    reviewed in. colorbar=False leaves the heatmap's scale off (an overview
-    tile - the sheet has one for all)."""
-    if kind not in FIGURE_KINDS:
-        raise ValueError(f"unknown figure kind {kind!r}")
-    with_heatmap = kind in ("heatmap", "both") and heatmap is not None and vrange is not None and vrange[1] > vrange[0]
-    show_bar = with_heatmap and colorbar
-    vertices = np.asarray(mesh.vertices)
-    faces = np.asarray(mesh.faces)
-    vertex_rgb = _heatmap_vertex_colors(np.asarray(heatmap), vrange) if with_heatmap else np.tile(MESH_COLOR, (len(vertices), 1))
-    colors = _shaded_face_colors(mesh, vertex_rgb)
-    order = np.argsort(vertices[faces, 2].mean(axis=1))  # back to front
-
-    fig = Figure(figsize=FIGURE_SIZE_IN, dpi=dpi, facecolor=BACKGROUND)
-    canvas = FigureCanvasAgg(fig)
-    ax = fig.add_axes((0.02, 0.02, 0.80 if show_bar else 0.96, 0.96))
-    ax.set_axis_off()
+def _draw_triangles(ax, triangles: np.ndarray, colors: np.ndarray, zorder: int) -> None:
+    """(T, 3, 3) triangles in their (T, 3) colours, painted back to front -
+    equally deep ones in mesh order, so every figure of a mesh paints them
+    alike."""
+    order = np.argsort(triangles[:, :, 2].mean(axis=1), kind="stable")
     ax.add_collection(
         PolyCollection(
-            vertices[faces[order]][:, :, :2],
-            facecolors=colors[order],
-            edgecolors=colors[order],
-            linewidths=0.25,
-            antialiased=False,
-            zorder=1,
-        )
+            triangles[order][:, :, :2], facecolors=colors[order], edgecolors=colors[order],
+            linewidths=0.25, antialiased=False, zorder=zorder,
+        ),
+        autolim=False,  # the axes are set to the mesh, see _face_axes
     )
-    if kind in ("measurements", "both") and result is not None:
-        _measurement_overlays(ax, measurements, result)
 
+
+def _face_axes(mesh: trimesh.Trimesh, dpi: int, with_bar: bool):
+    """(figure, axes) with the plain shaded mesh on it, room left on the
+    right for a colour bar when there is one."""
+    fig = Figure(figsize=FIGURE_SIZE_IN, dpi=dpi, facecolor=BACKGROUND)
+    ax = fig.add_axes((0.02, 0.02, 0.80 if with_bar else 0.96, 0.96))
+    ax.set_axis_off()
+    vertices = np.asarray(mesh.vertices)
+    _draw_triangles(ax, vertices[np.asarray(mesh.faces)], np.clip(MESH_COLOR * _face_light(mesh)[:, None], 0.0, 1.0), zorder=1)
     lo, hi = vertices[:, :2].min(axis=0), vertices[:, :2].max(axis=0)
     margin = 0.04 * float(max(hi - lo))
     ax.set_xlim(lo[0] - margin, hi[0] + margin)
     ax.set_ylim(lo[1] - margin, hi[1] + margin)
     ax.set_aspect("equal")
+    return fig, ax
 
-    if show_bar:
-        _colorbar(fig, fig.add_axes((0.86, 0.25, 0.03, 0.5)), vrange, fontsize=8)
 
+def _png(fig) -> bytes:
     buf = io.BytesIO()
-    canvas.print_png(buf)
+    FigureCanvasAgg(fig).print_png(buf)
+    return buf.getvalue()
+
+
+def face_figure_png(mesh: trimesh.Trimesh, *, measurements=(), result=None, dpi: int = FIGURE_DPI) -> bytes:
+    """one front-view figure of a mesh: clean, or with the measurements
+    drawn on when given the batch result they were reviewed in."""
+    fig, ax = _face_axes(mesh, dpi, with_bar=False)
+    if result is not None:
+        _measurement_overlays(ax, measurements, result)
+    return _png(fig)
+
+
+def asymmetry_figures(
+    mesh: trimesh.Trimesh, views, deviation: np.ndarray, vrange: tuple[float, float]
+) -> list[tuple[bytes, bytes]]:
+    """front-view figures of one mesh with its asymmetry heatmap inside some
+    regions, the plain mesh elsewhere: a (figure, overview tile) pair of pngs
+    per view, the tile without the colour bar - the sheet has one for all.
+    a view is (regions, outline colour or None); regions are
+    facial_measurements.SmoothRegion, a measurement's own or a whole half of
+    the face. deviation is the signed one per vertex
+    (asymmetry.AsymmetryResult.deviation), vrange the (low, high) mm colour
+    range. the mesh itself is by far the slowest to draw, so it's drawn once
+    and every view goes on top of a copy of it."""
+    fig, ax = _face_axes(mesh, FIGURE_DPI, with_bar=True)
+    _colorbar(fig, fig.add_axes((0.86, 0.25, 0.03, 0.5)), vrange, fontsize=8)
+    canvas = FigureCanvasAgg(fig)
+    canvas.draw()
+    plain = canvas.copy_from_bbox(fig.bbox)
+    faces = np.asarray(mesh.faces)
+    d = np.asarray(deviation, dtype=float)
+    light = _face_light(mesh)
+    out = []
+    for regions, outline_color in views:
+        canvas.restore_region(plain)
+        before = set(ax.get_children())
+        for region in regions:
+            owner = np.concatenate([region.full_faces, region.part_faces]).astype(int)
+            if len(owner) == 0:
+                continue
+            # whole faces and the cut pieces, each its mean deviation
+            value = np.concatenate([
+                d[faces[region.full_faces]].mean(axis=1),
+                (region.part_bary.mean(axis=1) * d[faces[region.part_faces]]).sum(axis=1),
+            ])
+            rgb = colormaps[HEATMAP_CMAP](heatmap_norm(vrange)(np.clip(value, *vrange)))[:, :3]
+            _draw_triangles(ax, region.triangles(mesh), np.clip(rgb * light[owner, None], 0.0, 1.0), zorder=2)
+            if outline_color and len(region.curve) >= 3:
+                xy = np.vstack([region.curve[:, :2], region.curve[:1, :2]])
+                ax.plot(xy[:, 0], xy[:, 1], color=outline_color, linewidth=1.4, zorder=5, solid_capstyle="round")
+        added = [a for a in ax.get_children() if a not in before]
+        for artist in sorted(added, key=lambda a: a.get_zorder()):
+            ax.draw_artist(artist)
+        image = Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()).convert("RGB")
+        for artist in added:
+            artist.remove()
+        tile = image.crop((0, 0, int(0.83 * image.width), image.height))  # left of the colour bar
+        scale = OVERVIEW_TILE_DPI / FIGURE_DPI
+        tile = tile.resize((round(tile.width * scale), round(tile.height * scale)), Image.Resampling.LANCZOS)
+        out.append((_image_png(image, FIGURE_DPI), _image_png(tile, OVERVIEW_TILE_DPI)))
+    return out
+
+
+def _image_png(image: Image.Image, dpi: int) -> bytes:
+    buf = io.BytesIO()
+    image.save(buf, format="png", dpi=(dpi, dpi))
     return buf.getvalue()
 
 
 def _colorbar(fig, cax, vrange: tuple[float, float], fontsize: int) -> None:
-    bar = fig.colorbar(ScalarMappable(norm=heatmap_norm(vrange), cmap="bwr"), cax=cax)
+    bar = fig.colorbar(ScalarMappable(norm=heatmap_norm(vrange), cmap=HEATMAP_CMAP), cax=cax)
     bar.set_label("mm", fontsize=fontsize)
     bar.ax.tick_params(labelsize=fontsize - 1)
 

@@ -154,7 +154,7 @@ export async function correctFacialLandmark(batchId, filename, pointId, point) {
 // for the batch's own (getFacialHeatmapRange)
 export async function exportFacialBatchFolder(
   batchId,
-  { destDir = "", folderName = null, figures = true, figureKind = "measurements", heatmapRange = null },
+  { destDir = "", folderName = null, figureKinds = [], heatmapRange = null },
 ) {
   const response = await fetch(`/api/facial/batch/${batchId}/export-folder`, {
     method: "POST",
@@ -162,8 +162,7 @@ export async function exportFacialBatchFolder(
     body: JSON.stringify({
       dest_dir: destDir,
       folder_name: folderName,
-      figures,
-      figure_kind: figureKind,
+      figure_kinds: figureKinds,
       heatmap_min: heatmapRange?.min ?? null,
       heatmap_max: heatmapRange?.max ?? null,
     }),

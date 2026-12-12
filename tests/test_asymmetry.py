@@ -107,3 +107,16 @@ def test_mirror_point_distances_match_the_asymmetry_index_on_its_half():
     index = calculate_asymmetry(mesh).mean_asymmetry_index
     assert distances.shape == (len(v),)
     assert float(distances[v[:, 0] < 0].mean()) == pytest.approx(index, rel=1e-6)
+
+
+def test_deviation_is_the_heatmap_on_both_halves():
+    from craniumpy_core.asymmetry import mirror_analysis
+
+    mesh = trimesh.creation.icosphere(subdivisions=3, radius=50.0)
+    vertices = np.asarray(mesh.vertices).copy()
+    vertices[vertices[:, 0] < 0] *= 1.02  # the patient's right stands out further
+    mesh.vertices = vertices
+    result, _ = mirror_analysis(mesh)
+    x = np.asarray(mesh.vertices)[:, 0]
+    np.testing.assert_array_equal(result.deviation[x > 0], result.heatmap[x > 0])
+    assert result.deviation[x < -20].mean() > 0 > result.deviation[x > 20].mean()

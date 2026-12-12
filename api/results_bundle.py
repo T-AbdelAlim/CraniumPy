@@ -854,6 +854,16 @@ def _metrics_row(
     return row
 
 
+def freeze_header(ws, cell: str = "A2") -> None:
+    """freezes everything above and left of cell, with cell selected.
+    openpyxl leaves A1 selected in the scrolling pane, where it isn't - and
+    Excel can then draw the header row a second time there."""
+    ws.freeze_panes = cell
+    for selection in ws.sheet_view.selection:
+        if selection.pane == ws.sheet_view.pane.activePane:
+            selection.activeCell = selection.sqref = cell
+
+
 def _write_xlsx_rows(rows: list[dict[str, str]], fieldnames: list[str]) -> bytes:
     """one sheet, formatted as an actual Excel table (banded rows, header
     dropdown filters, frozen header) rather than a plain range of appended
@@ -876,7 +886,7 @@ def _write_xlsx_rows(rows: list[dict[str, str]], fieldnames: list[str]) -> bytes
     ws.append(fieldnames)
     for cell in ws[1]:
         cell.font = Font(bold=True)
-    ws.freeze_panes = "A2"
+    freeze_header(ws)
 
     display_values: list[list[str]] = []
     for row in rows:

@@ -922,14 +922,16 @@ class FacialBatchResponse(BaseModel):
 class FacialExportFolderRequest(BaseModel):
     """the batch export written to disk (desktop): dest_dir/folder_name/ -
     folder_name defaults to the export id - holding the measurements
-    workbook, the landmarks file and, with figures, figures_{id}/ (one
-    figure per mesh, of figure_kind, plus overview sheets). empty dest_dir:
-    the folder of the batch's first mesh."""
+    workbook, the landmarks file and, with any figure_kinds,
+    figures_{id}/ with a folder per kind (see export_batch_folder). empty
+    dest_dir: the folder of the batch's first mesh."""
 
     dest_dir: str = ""
     folder_name: str | None = None
-    figures: bool = True
-    figure_kind: Literal["measurements", "heatmap", "both", "clean"] = "measurements"
+    # which figures to draw, each in a folder of its own; empty: none.
+    # "asymmetry" (the full heatmap, and one of each asymmetry measurement's
+    # region alone) needs an asymmetry measurement in the batch
+    figure_kinds: list[Literal["measurements", "asymmetry", "clean"]] = Field(default_factory=list)
     # the heatmaps' colour range (mm) for every figure of the export; either
     # left out: that end of the batch's own range (see FacialHeatmapRangeResponse)
     heatmap_min: float | None = None
@@ -938,8 +940,8 @@ class FacialExportFolderRequest(BaseModel):
 
 class FacialHeatmapRangeResponse(BaseModel):
     """the colour range (mm) every asymmetry heatmap of a batch is drawn
-    with by default: +/- the 95th percentile of |deviation| over all its
-    meshes together."""
+    with by default, the full ones and the regions alike: +/- the 95th
+    percentile of |deviation| over all its meshes together."""
 
     min: float
     max: float

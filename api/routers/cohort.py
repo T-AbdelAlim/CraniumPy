@@ -30,7 +30,7 @@ from craniumpy_core.facial_cohort_link import resolve_cohort_ids_by_filename
 from craniumpy_core.facial_measurements_io import load_measurement_export_xlsx
 from craniumpy_core.io import mesh_to_glb
 from craniumpy_core.template_registry import load_shipped_template
-from api.results_bundle import _id_mapping_path, _read_xlsx_rows, attach_nicp_mesh_paths, list_cohort_patients
+from api.results_bundle import _id_mapping_path, _read_xlsx_rows, attach_nicp_mesh_paths, freeze_header, list_cohort_patients
 from api.routers._group_measurements import group_measurements_response
 from api.schemas import (
     CohortDataResponse,
@@ -490,7 +490,7 @@ def _sheet_name(title: str, index: int, used: set[str]) -> str:
     return name
 
 
-def _write_generic_sheet(ws, sheet: CohortExportSheet, table_name: str) -> None:
+def _write_generic_sheet(ws, sheet: CohortExportSheet, table_name: str, freeze: bool = True) -> None:
     """writes one CohortExportSheet's columns/rows into an already-created
     worksheet - bold white-on-blue header, frozen header row, banded rows
     (openpyxl's own TableStyleMedium2, same table style api/results_bundle.py's
@@ -504,7 +504,9 @@ def _write_generic_sheet(ws, sheet: CohortExportSheet, table_name: str) -> None:
     descriptive-stats sheet, for instance, has no column that also appears
     in a patient export). table_name must be unique within the workbook
     (openpyxl's own Table requirement) - callers writing more than one
-    sheet into the same workbook need a distinct name per sheet.
+    sheet into the same workbook need a distinct name per sheet. without
+    freeze the header row scrolls along; Excel then shows the table's column
+    names in place of the column letters.
 
     factored out of _build_export_xlsx so api/routers/facial.py's own
     workbook builder (a legend sheet needs real per-cell color fills, which
@@ -526,7 +528,8 @@ def _write_generic_sheet(ws, sheet: CohortExportSheet, table_name: str) -> None:
     for cell in ws[1]:
         cell.font = _EXPORT_HEADER_FONT
         cell.fill = _EXPORT_HEADER_FILL
-    ws.freeze_panes = "A2"
+    if freeze:
+        freeze_header(ws)
 
     display_values: list[list[str]] = []
     for row in rows:

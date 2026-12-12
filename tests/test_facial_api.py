@@ -6,6 +6,7 @@ caching, and per-file/per-measurement error handling."""
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import numpy as np
@@ -483,6 +484,7 @@ def test_export_batch_produces_a_workbook_with_measurements_and_legend_sheets(cl
 
     wb = load_workbook(io.BytesIO(response.content))
     assert set(wb.sheetnames) >= {"measurements", "legend"}
+    assert "asymmetry" not in wb.sheetnames
 
     measurements_ws = wb["measurements"]
     header = [c.value for c in next(measurements_ws.iter_rows(min_row=1, max_row=1))]
@@ -680,7 +682,8 @@ def test_export_folder_writes_workbook_landmarks_and_figures_named_by_the_export
     paths = [_write_mesh(template, tmp_path / f"m{i}.ply") for i in range(3)]
     bump = _ring_points(template, (-12.0, 0.0), 8.0)
     measurements = [
-        {"id": "m", "name": "Bump", "abbreviation": "B", "type": "asymmetry", "point_ids": list(bump), "side": "right"}
+        {"id": "m", "name": "Bump", "abbreviation": "B", "type": "asymmetry", "point_ids": list(bump), "side": "right"},
+        {"id": "m2", "name": "Bump two", "abbreviation": "B2", "type": "asymmetry", "point_ids": list(bump), "side": "right"},
     ]
     batch = client.post(
         "/api/facial/batch/start",
@@ -690,7 +693,7 @@ def test_export_folder_writes_workbook_landmarks_and_figures_named_by_the_export
     out.mkdir()
     response = client.post(
         f"/api/facial/batch/{batch['batch_id']}/export-folder",
-        json={"dest_dir": str(out), "figures": True, "figure_kind": "both"},
+        json={"dest_dir": str(out), "figure_kinds": ["measurements", "asymmetry", "clean"]},
     )
     assert response.status_code == 200, response.text
     body = response.json()
@@ -702,17 +705,33 @@ def test_export_folder_writes_workbook_landmarks_and_figures_named_by_the_export
     assert landmarks["format"] == "craniumpy-facial-landmarks" and landmarks["export_id"] == eid
     assert set(landmarks["files"]) == {"m0.ply", "m1.ply", "m2.ply"}
     assert landmarks["measurements"][0]["side"] == "right"
+    # everything asked for: a folder per figure kind, under asymmetry the
+    # full heatmap and one per region
     figures = folder / f"figures_{eid}"
-    assert sorted(p.name for p in figures.glob("*.png")) == [f"m{i}_both_{eid}.png" for i in range(3)]
-    assert [p.name for p in (figures / "overview").glob("*.png")] == [f"overview_{eid}_01.png"]
+    assert sorted(p.name for p in figures.iterdir()) == ["asymmetry", "clean", "measurements"]
+    assert sorted(p.name for p in (figures / "asymmetry").iterdir()) == ["B", "B2", "full"]
+    kind_dirs = {"measurements": "measurements", "clean": "clean"}
+    kind_dirs |= {f"asymmetry/{tag}": f"asymmetry_{tag}" for tag in ("full", "B", "B2")}
+    for where, name in kind_dirs.items():
+        assert sorted(p.name for p in (figures / where).glob("*.png")) == [f"m{i}_{name}_{eid}.png" for i in range(3)]
+        assert [p.name for p in (figures / where / "overview").iterdir()] == [f"overview_{name}_{eid}_01.png"]
 
     # a name of its own, and no figures
     named = client.post(
         f"/api/facial/batch/{batch['batch_id']}/export-folder",
-        json={"dest_dir": str(out), "folder_name": "my export", "figures": False},
+        json={"dest_dir": str(out), "folder_name": "my export"},
     ).json()
     assert named["saved_to"] == str(out / "my-export")
     assert not any("figures_" in f for f in named["files"])
+    assert not (out / "my-export" / f"figures_{eid}").exists()  # no figures, no folder
+
+    # only some kinds: only their folders
+    some = client.post(
+        f"/api/facial/batch/{batch['batch_id']}/export-folder",
+        json={"dest_dir": str(out), "folder_name": "some", "figure_kinds": ["clean"]},
+    )
+    assert some.status_code == 200, some.text
+    assert [p.name for p in (out / "some" / f"figures_{eid}").iterdir()] == ["clean"]
 
     # one colour range for the whole batch, shown before export; an export
     # can set its own
@@ -721,15 +740,38 @@ def test_export_folder_writes_workbook_landmarks_and_figures_named_by_the_export
     assert vrange.json()["max"] > 0 and vrange.json()["min"] == pytest.approx(-vrange.json()["max"])
     custom = client.post(
         f"/api/facial/batch/{batch['batch_id']}/export-folder",
-        json={"dest_dir": str(out), "folder_name": "custom", "figure_kind": "heatmap", "heatmap_min": -0.5, "heatmap_max": 1.0},
+        json={"dest_dir": str(out), "folder_name": "custom", "figure_kinds": ["asymmetry"], "heatmap_min": -0.5, "heatmap_max": 1.0},
     )
     assert custom.status_code == 200, custom.text
-    assert any(f.startswith(f"figures_{eid}/overview/") for f in custom.json()["files"])
+    assert any(f.startswith(f"figures_{eid}/asymmetry/full/overview/") for f in custom.json()["files"])
     bad = client.post(
         f"/api/facial/batch/{batch['batch_id']}/export-folder",
-        json={"dest_dir": str(out), "folder_name": "bad", "figure_kind": "heatmap", "heatmap_min": 1.0, "heatmap_max": 0.5},
+        json={"dest_dir": str(out), "folder_name": "bad", "figure_kinds": ["asymmetry"], "heatmap_min": 1.0, "heatmap_max": 0.5},
     )
     assert bad.status_code == 400
+
+    # the asymmetry regions against their half of the face, on their own sheet
+    book = load_workbook(folder / f"facial_measurements_{eid}.xlsx")
+    assert [c.value for c in book["measurements"][1]] == ["identifier", "Bump (B) [mm]", "Bump two (B2) [mm]"]
+    header = [c.value for c in book["asymmetry"][1]]
+    region = ["[mm]", "size-norm. [%]", "area [%]", "share [%]", "index"]
+    assert header == [
+        "identifier", *(f"B {c}" for c in region), *(f"B2 {c}" for c in region),
+        "right half [mm]", "right half size-norm. [%]",  # both regions lie on it: once
+    ]
+    row = dict(zip(header, (c.value for c in book["asymmetry"][2])))
+    assert row["B [mm]"] == book["measurements"]["B2"].value
+    assert 0 < row["B area [%]"] < 100 and 0 <= row["B share [%]"] <= 100
+    assert row["B index"] == pytest.approx(row["B [mm]"] / row["right half [mm]"], rel=1e-2)
+    assert row["B size-norm. [%]"] / row["right half size-norm. [%]"] == pytest.approx(row["B index"], rel=1e-2)
+    # no frozen header row, which Excel can draw twice
+    for name in ("measurements", "asymmetry", "legend"):
+        assert book[name].freeze_panes is None
+    assert book["statistics"].freeze_panes == "B1"
+    assert book["legend"].max_row == 3  # only the measurements, the cohort tab reads it
+    assert any(str(c.value).startswith("{abbreviation} index") for c in book["methods"]["A"])
+    stats_rows = [r[0] for r in book["statistics"].iter_rows(min_row=2, values_only=True)]
+    assert stats_rows[:2] == ["Bump (B)", "Bump two (B2)"] and len(stats_rows) == 12 == len(set(stats_rows))
 
 
 def test_corrected_points_from_a_landmarks_file_are_applied_to_the_same_files(client, tmp_path):
@@ -787,9 +829,51 @@ def test_export_folder_with_a_file_open_elsewhere_says_to_close_it(client, tmp_p
     monkeypatch.setattr(pathlib.Path, "write_bytes", locked)
     response = client.post(
         f"/api/facial/batch/{batch_id}/export-folder",
-        json={"dest_dir": str(tmp_path), "figures": False},
+        json={"dest_dir": str(tmp_path)},
     )
     assert response.status_code == 409
     detail = response.json()["detail"]
     assert detail.startswith("couldn't write facial_measurements_")
     assert "close the files of this export" in detail
+
+
+def test_asymmetry_figures_need_an_asymmetry_measurement(client, tmp_path):
+    batch_id, _a, _b = _start_simple_batch(client, tmp_path)  # a linear measurement only
+    response = client.post(
+        f"/api/facial/batch/{batch_id}/export-folder",
+        json={"dest_dir": str(tmp_path), "folder_name": "asym", "figure_kinds": ["asymmetry"]},
+    )
+    assert response.status_code == 400
+    assert not (tmp_path / "asym").exists()
+    assert client.get(f"/api/facial/batch/{batch_id}/heatmap-range").status_code == 400
+
+
+def test_an_asymmetry_region_figure_is_a_crop_of_the_full_signed_heatmap():
+    from matplotlib.image import imread
+    from scipy.ndimage import distance_transform_edt
+
+    from api.facial_figures import asymmetry_figures
+    from craniumpy_core.facial_measurements import build_smooth_boundary, build_topology, half_face_region, smooth_region
+
+    mesh = _bumped_grid()
+    ring_points = _ring_points(mesh, (-12.0, 0.0), 8.0)
+    ring = [int(np.argmin(np.linalg.norm(mesh.vertices - [p["x"], p["y"], p["z"]], axis=1))) for p in ring_points.values()]
+    region = smooth_region(mesh, build_smooth_boundary(mesh, build_topology(mesh), ring), ring, "right")
+    deviation = np.where(np.asarray(mesh.vertices)[:, 1] > 0, 1.0, -1.0)  # out above, in below
+
+    views = [([half_face_region(mesh, "right")], None), ([region], None), ([], None)]
+    figures = asymmetry_figures(mesh, views, deviation, (-1.0, 1.0))
+    # nothing of one view is left on the next: the last one is the plain mesh
+    full, part, plain = (imread(io.BytesIO(png), format="png")[:, :, :3] for png, _ in figures)
+    alone = asymmetry_figures(mesh, [([region], None)], deviation, (-1.0, 1.0))[0]
+    assert alone == figures[1]
+    coloured = np.abs(part - plain).max(axis=2) > 0.05
+    assert coloured.any()
+    # the same colours at the same place; only the rim differs, where the
+    # outline cuts triangles and each piece has its own mean
+    inside = distance_transform_edt(coloured) > 36  # px, the long side of a triangle here
+    assert inside.sum() > 500
+    np.testing.assert_allclose(part[inside], full[inside], atol=0.02)
+    red, blue = part[coloured][:, 0], part[coloured][:, 2]
+    assert (red > blue + 0.2).any() and (blue > red + 0.2).any()  # both ways
+    assert (np.abs(full - plain).max(axis=2) > 0.05).sum() > 2 * coloured.sum()

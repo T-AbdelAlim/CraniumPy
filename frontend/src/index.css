@@ -1785,6 +1785,16 @@ select {
   font-size: 0.85rem;
 }
 
+.facial-legend-row-hidden .facial-legend-swatch,
+.facial-legend-row-hidden .facial-legend-label,
+.facial-legend-row-hidden .facial-legend-value {
+  opacity: 0.45;
+}
+
+.facial-show-all {
+  font-size: 0.85rem;
+}
+
 .facial-legend-swatch {
   width: 0.8em;
   height: 0.8em;
@@ -1905,8 +1915,14 @@ select {
 
 .facial-export-kinds {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem 0.9rem;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.facial-export-kind {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
   padding-left: 1.4rem;
 }
 

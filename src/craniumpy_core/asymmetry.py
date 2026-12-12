@@ -62,6 +62,7 @@ EDGE_FADE_MM = 8.0
 class AsymmetryResult:
     heatmap: np.ndarray  # per-vertex signed distance (mm), zeroed on the left half - see module docstring - and faded to zero towards the open outer border (see EDGE_FADE_MM)
     mean_asymmetry_index: float  # computed from the left half - see module docstring
+    deviation: np.ndarray | None = None  # the heatmap before one half is zeroed: both halves, positive where the surface lies further out than its mirror image
 
 
 def mirror_mesh(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
@@ -154,11 +155,12 @@ def _asymmetry_from(
     distance_original = np.linalg.norm(original_points - center, axis=1)
     distance_mirror = np.linalg.norm(closest_points - center, axis=1)
 
-    heatmap = (distance_original - distance_mirror) * outer_border_fade(mesh)
+    deviation = (distance_original - distance_mirror) * outer_border_fade(mesh)
+    heatmap = deviation.copy()
     heatmap[_half_mask(original_points, "left")] = 0.0
 
     mfai_mask = _half_mask(original_points, half_face)
     point_distances = np.linalg.norm(original_points[mfai_mask] - closest_points[mfai_mask], axis=1)
     mfai = float(np.sum(point_distances) / mfai_mask.sum())
 
-    return AsymmetryResult(heatmap=heatmap, mean_asymmetry_index=mfai)
+    return AsymmetryResult(heatmap=heatmap, mean_asymmetry_index=mfai, deviation=deviation)

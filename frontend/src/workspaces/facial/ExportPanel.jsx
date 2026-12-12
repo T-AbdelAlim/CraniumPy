@@ -1,13 +1,25 @@
 import { useEffect, useState } from "react";
-import { downloadFacialBatchExport, exportFacialBatchFolder, facialExportId, getFacialHeatmapRange } from "../../api/facial.js";
+import {
+  downloadFacialBatchExport,
+  exportFacialBatchFolder,
+  facialExportId,
+  getFacialHeatmapRange,
+} from "../../api/facial.js";
 import { isDesktopApp, openFolderNative, pickFolderNative } from "../../lib/desktop.js";
 
+// the figures an export can draw, each into a folder of its own
+// (figures_{id}/{kind}/); asymmetry only when the list has an asymmetry
+// measurement - the full heatmap, and one folder per measurement with its
+// region alone
 const FIGURE_KINDS = [
-  ["measurements", "measurements"],
-  ["heatmap", "asymmetry heatmap"],
-  ["both", "both"],
-  ["clean", "clean mesh"],
+  { kind: "measurements", label: "all measurements", folder: "measurements/" },
+  { kind: "asymmetry", label: "asymmetry heatmaps: full, and each selected region", folder: "asymmetry/", asymmetry: true },
+  { kind: "clean", label: "clean mesh", folder: "clean/" },
 ];
+
+function availableKinds(hasAsymmetry) {
+  return FIGURE_KINDS.filter((k) => hasAsymmetry || !k.asymmetry).map((k) => k.kind);
+}
 
 // after final review, the batch's export. in the desktop app it goes into a
 // folder of its own, named by the export id (or a name given here):
@@ -29,8 +41,8 @@ export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetr
   const exportId = facialExportId(batchId);
   const [destDir, setDestDir] = useState("");
   const [folderName, setFolderName] = useState("");
-  const [figures, setFigures] = useState(true);
-  const [figureKind, setFigureKind] = useState(hasAsymmetry ? "both" : "measurements");
+  // which figures to draw - every available kind unless unticked
+  const [kinds, setKinds] = useState(() => availableKinds(hasAsymmetry));
   const [status, setStatus] = useState("");
   const [savedTo, setSavedTo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -41,7 +53,13 @@ export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetr
   const [customRange, setCustomRange] = useState(false);
   const [rangeMin, setRangeMin] = useState("");
   const [rangeMax, setRangeMax] = useState("");
-  const withHeatmap = desktop && figures && (figureKind === "heatmap" || figureKind === "both");
+  const selectedKinds = kinds.filter((k) => availableKinds(hasAsymmetry).includes(k));
+  const figures = desktop && selectedKinds.length > 0;
+  const withHeatmap = desktop && selectedKinds.includes("asymmetry");
+
+  useEffect(() => {
+    setKinds(availableKinds(hasAsymmetry));
+  }, [hasAsymmetry]);
 
   useEffect(() => {
     setBatchRange(null);
@@ -79,15 +97,14 @@ export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetr
   async function handleExport() {
     setBusy(true);
     setSavedTo("");
-    const steps = [hasAsymmetry && "computing the asymmetry values", desktop && figures && "drawing the figures"].filter(Boolean);
+    const steps = [hasAsymmetry && "computing the asymmetry values", figures && "drawing the figures"].filter(Boolean);
     setStatus(steps.length > 0 ? `${steps.join(", ")}...` : "exporting...");
     try {
       if (desktop) {
         const result = await exportFacialBatchFolder(batchId, {
           destDir,
           folderName: folderName.trim() || null,
-          figures,
-          figureKind,
+          figureKinds: selectedKinds,
           heatmapRange: withHeatmap && customRange ? { min: customMin, max: customMax } : null,
         });
         setSavedTo(result.savedTo);
@@ -132,53 +149,52 @@ export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetr
               disabled={busy}
             />
           </label>
-          <label className="facial-export-check">
-            <input type="checkbox" checked={figures} onChange={(e) => setFigures(e.target.checked)} disabled={busy} />
-            export figures (figures_{exportId}, with overview sheets)
-          </label>
-          {figures && (
-            <div className="facial-export-kinds" role="radiogroup" aria-label="figure type">
-              {FIGURE_KINDS.map(([value, label]) => (
-                <label key={value}>
+          <div className="facial-export-kinds" role="group" aria-label="figures">
+            <span>figures (figures_{exportId}/, a folder per type, with overview sheets)</span>
+            {FIGURE_KINDS.filter((k) => hasAsymmetry || !k.asymmetry).map((k) => (
+              <div key={k.kind} className="facial-export-kind">
+                <label className="facial-export-check">
                   <input
-                    type="radio"
-                    name="facial-figure-kind"
-                    value={value}
-                    checked={figureKind === value}
-                    onChange={() => setFigureKind(value)}
+                    type="checkbox"
+                    checked={kinds.includes(k.kind)}
+                    onChange={(e) =>
+                      setKinds((prev) => (e.target.checked ? [...prev, k.kind] : prev.filter((x) => x !== k.kind)))
+                    }
                     disabled={busy}
                   />
-                  {label}
+                  {k.label} <span className="hint">({k.folder})</span>
                 </label>
-              ))}
-            </div>
-          )}
-          {withHeatmap && (
-            <div className="facial-export-range">
-              <span className="hint">
-                heatmap colour range, the same for every mesh:{" "}
-                {batchRange ? `${batchRange.min.toFixed(2)} to ${batchRange.max.toFixed(2)} mm (computed over the batch)` : rangeStatus}
-              </span>
-              <label className="facial-export-check">
-                <input type="checkbox" checked={customRange} onChange={(e) => setCustomRange(e.target.checked)} disabled={busy} />
-                custom range
-              </label>
-              {customRange && (
-                <div className="facial-export-range-values">
-                  <label>
-                    min
-                    <input type="number" step="0.05" value={rangeMin} onChange={(e) => setRangeMin(e.target.value)} disabled={busy} />
-                  </label>
-                  <label>
-                    max
-                    <input type="number" step="0.05" value={rangeMax} onChange={(e) => setRangeMax(e.target.value)} disabled={busy} />
-                  </label>
-                  <span className="hint">mm</span>
-                  {!customValid && <span className="hint">max has to be above min</span>}
-                </div>
-              )}
-            </div>
-          )}
+                {k.kind === "asymmetry" && withHeatmap && (
+                  <div className="facial-export-range">
+                    <span className="hint">
+                      blue: further in than the mirror image, red: further out. colour range, the same for every mesh,
+                      full and regions:{" "}
+                      {batchRange ? `${batchRange.min.toFixed(2)} to ${batchRange.max.toFixed(2)} mm (computed over the batch)` : rangeStatus}
+                    </span>
+                    <label className="facial-export-check">
+                      <input type="checkbox" checked={customRange} onChange={(e) => setCustomRange(e.target.checked)} disabled={busy} />
+                      custom range
+                    </label>
+                    {customRange && (
+                      <div className="facial-export-range-values">
+                        <label>
+                          min
+                          <input type="number" step="0.05" value={rangeMin} onChange={(e) => setRangeMin(e.target.value)} disabled={busy} />
+                        </label>
+                        <label>
+                          max
+                          <input type="number" step="0.05" value={rangeMax} onChange={(e) => setRangeMax(e.target.value)} disabled={busy} />
+                        </label>
+                        <span className="hint">mm</span>
+                        {!customValid && <span className="hint">max has to be above min</span>}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+            {!hasAsymmetry && <span className="hint">asymmetry figures need an asymmetry measurement in the list.</span>}
+          </div>
           <p className="hint">
             files are named with the export id ({exportId}); the landmarks file can be loaded again in the define tab.
           </p>

@@ -27,6 +27,7 @@ one full mesh in memory at once.
 from __future__ import annotations
 
 import io
+from dataclasses import dataclass
 import json
 import uuid
 from datetime import datetime, timezone
@@ -54,6 +55,9 @@ from craniumpy_core.facial_measurements import (
     geodesic_path_vertices,
     nearest_vertex_index,
     OutlineTrace,
+    RegionAsymmetry,
+    half_face_region,
+    region_asymmetry_summary,
     smooth_region,
     smooth_region_area,
     smooth_region_asymmetry,
@@ -61,8 +65,8 @@ from craniumpy_core.facial_measurements import (
 )
 from craniumpy_core.io import load_mesh, mesh_to_glb
 from craniumpy_core.template_registry import load_shipped_template
-from api.facial_figures import OVERVIEW_TILE_DPI, face_figure_png, overview_pngs
-from api.results_bundle import heatmap_range, stem_from_filename
+from api.facial_figures import asymmetry_figures, face_figure_png, overview_pngs
+from api.results_bundle import freeze_header, heatmap_range, stem_from_filename
 from api.routers.cohort import _EXPORT_HEADER_FILL, _EXPORT_HEADER_FONT, _sanitize_filename, _sheet_name, _write_generic_sheet
 from api.schemas import (
     CohortExportSheet,
@@ -294,13 +298,16 @@ def _evaluate(
     mirror_distances=None,
     with_value: bool = True,
     outline: OutlineTrace | None = None,
+    region_out: dict | None = None,
 ) -> tuple[float | None, list[LandmarkPoint] | None, list[LandmarkPoint] | None]:
     """(value, render path, render faces) of one measurement. a region's
     outline is worked out once and used for both its value and its
     drawing - on a batch mesh, carried over from the template (outline, see
     _template_outlines). with_value=False skips the value (None) - the
     batch leaves asymmetry values for export, see export_batch. raises
-    ValueError when the measurement can't be taken."""
+    ValueError when the measurement can't be taken. region_out, when given,
+    receives an asymmetry measurement's "region" (the SmoothRegion) and
+    "summary" (its RegionAsymmetry against the half of the face)."""
     if m.type not in _REGION_TYPES:
         value = _measure_one(mesh, topology, m, vertex_index_by_point, boundary, mirror_distances) if with_value else None
         path, faces = _render_geometry(mesh, topology, m, vertex_index_by_point, boundary)
@@ -320,7 +327,12 @@ def _evaluate(
         else:
             if mirror_distances is None:
                 raise ValueError("an asymmetry measurement needs the mesh's mirror distances")
-            value = smooth_region_asymmetry(mesh, region, mirror_distances, m.side)
+            if region_out is None:
+                value = smooth_region_asymmetry(mesh, region, mirror_distances, m.side)
+            else:
+                summary = region_asymmetry_summary(mesh, region, mirror_distances, m.side)
+                region_out.update(region=region, summary=summary)
+                value = summary.mean
     return value, _points_from_array(region.curve), _flat_triangles(region.triangles(mesh))
 
 
@@ -516,7 +528,7 @@ def start_batch(request: FacialBatchStartRequest) -> FacialBatchResponse:
         "measurements_by_point": measurements_by_point,
         "vertex_overrides": vertex_overrides,  # {filename: {point_id: vertex_index}} - per-mesh corrections
         "outlines": outlines,  # {measurement id: OutlineTrace} - each region's outline on the template
-        "mirror": {},  # {filename: (asymmetry heatmap, per-vertex mirror distances)} - filled on export
+        "mirror": {},  # {filename: (signed deviation, mirror distance) per vertex} - filled on export
         "results": results,
     }
     _evict(_batch_cache, _BATCH_CACHE_MAX)
@@ -595,6 +607,8 @@ def correct_landmark(batch_id: str, request: FacialCorrectionRequest) -> FacialC
             values[mid] = value
             result.values[mid] = value
             result.value_errors.pop(mid, None)
+            if m.type == "asymmetry":  # its region moved
+                batch.get("asymmetry_regions", {}).pop((request.filename, mid), None)
             if path is not None:
                 render_paths[mid] = path
                 result.render_paths[mid] = path
@@ -618,18 +632,14 @@ def correct_landmark(batch_id: str, request: FacialCorrectionRequest) -> FacialC
     )
 
 
-def _measurement_header(m: FacialMeasurementDef) -> str:
-    return f"{m.name} ({m.abbreviation}) [{_UNIT_BY_TYPE[m.type]}]"
-
-
 def _mirror_of(batch: dict, filename: str, mesh) -> tuple:
-    """(asymmetry heatmap, per-vertex mirror distances) of one batch mesh -
+    """(signed deviation, mirror distance) per vertex of one batch mesh -
     one mirror fit, kept for the rest of the batch (landmark corrections
     don't change it)."""
     cache = batch.setdefault("mirror", {})
     if filename not in cache:
         result, distances = mirror_analysis(mesh)
-        cache[filename] = (result.heatmap, distances)
+        cache[filename] = (result.deviation, distances)
     return cache[filename]
 
 
@@ -637,7 +647,10 @@ def _compute_deferred_asymmetry(batch: dict, measurements: list[FacialMeasuremen
     """the asymmetry values the batch left open (see _process_one_mesh and
     correct_landmark), computed now on each mesh's reviewed landmarks and
     kept on the result - an export after a further correction only redoes
-    what that correction reset."""
+    what that correction reset. each value's region and its summary
+    against the half of the face (RegionAsymmetry) are kept in
+    batch["asymmetry_regions"][(filename, measurement id)], for the
+    workbook and the region figures."""
     asym = [m for m in measurements if m.type == "asymmetry"]
     if not asym:
         return
@@ -646,6 +659,7 @@ def _compute_deferred_asymmetry(batch: dict, measurements: list[FacialMeasuremen
         raise HTTPException(status_code=404, detail="the template of this batch is no longer loaded - load it and run the batch again")
     topology = entry["topology"]
     overrides_by_file = batch["vertex_overrides"]
+    regions = batch.setdefault("asymmetry_regions", {})
 
     def one_file(r: FacialBatchFileResult) -> None:
         todo = [m for m in asym if r.values.get(m.id) is None and m.id not in r.value_errors]
@@ -666,11 +680,13 @@ def _compute_deferred_asymmetry(batch: dict, measurements: list[FacialMeasuremen
                     boundary = _build_boundary(m.type, mesh, topology, vertex_indices)
                 else:
                     boundary = _get_or_build_boundary(batch["template_id"], entry, m.point_ids, vertex_indices, m.type)
+                found: dict = {}
                 value, _, _ = _evaluate(
                     mesh, topology, m, dict(zip(m.point_ids, vertex_indices)), boundary, distances,
-                    outline=batch.get("outlines", {}).get(m.id),
+                    outline=batch.get("outlines", {}).get(m.id), region_out=found,
                 )
                 r.values[m.id] = value
+                regions[(r.filename, m.id)] = (found["region"], found["summary"])
             except (KeyError, ValueError) as exc:
                 r.value_errors[m.id] = str(exc)
 
@@ -684,6 +700,29 @@ _SIGNIFICANT_HEADER_FILL = PatternFill(start_color="E3C35A", end_color="E3C35A",
 _DIFFERING_FILL = PatternFill(start_color="F4C7C3", end_color="F4C7C3", fill_type="solid")
 _SIGNIFICANT_ROW_FILL = PatternFill(start_color="FBF0CF", end_color="FBF0CF", fill_type="solid")
 _ROBUST_FILL = PatternFill(start_color="CFE3F1", end_color="CFE3F1", fill_type="solid")
+
+# the asymmetry sheet's columns, per asymmetry measurement and then per half
+# of the face that was measured on: (column name after the abbreviation or
+# the half, unit, RegionAsymmetry field, what the methods sheet says)
+_REGION_COLUMNS = (
+    ("size-norm.", "%", "size_norm_pct", "mean asymmetry / face size (square root of the half's surface area)"),
+    ("area", "%", "surface_pct", "selected region, as a part of the surface of its half of the face"),
+    ("share", "%", "share_pct", "part of that half's total asymmetry that lies in the region"),
+    ("index", "", "index", "region's mean asymmetry / the half's: 1 = as asymmetric as the half, 2 = twice as much"),
+)
+_HALF_COLUMNS = (
+    ("half", "mm", "half_mean", "mean asymmetry over the whole half of the face"),
+    ("half size-norm.", "%", "half_size_norm_pct", "the same / face size"),
+)
+
+
+def _asymmetry_column_lines() -> list[str]:
+    """what each column of the asymmetry sheet is, for the methods sheet."""
+    lines = ["{abbreviation} [mm]: mean asymmetry over the region, the value on the measurements sheet"]
+    for prefix, columns in (("{abbreviation}", _REGION_COLUMNS), ("right / left", _HALF_COLUMNS)):
+        lines += [f"{prefix} {column}{f' [{unit}]' if unit else ''}: {text}" for column, unit, _, text in columns]
+    return lines
+
 
 _METHODS_TEXT = (
     "Does any mesh differ from the rest of the batch, per measurement?",
@@ -708,11 +747,25 @@ _METHODS_TEXT = (
     "differ together - where Grubbs' test, with each of them inflating the SD, may find none. It is descriptive: "
     "no p-value. When half or more of the values are equal (MAD = 0), the mean absolute deviation, scaled by "
     "sqrt(pi / 2), takes the MAD's place.",
+    "Asymmetry sheet: an asymmetry measurement is the area-weighted mean distance (mm) between the face and its "
+    "aligned mirror image over the outlined region, on the chosen half of the face. The sheet sets each region "
+    "against that whole half (100%). Share is of the distance integrated over the surface. The index says where the "
+    "asymmetry sits, not how asymmetric the face is - that is the value of the half. The size-normalised values make "
+    "up for the size of the face: in mm the same shape scores higher on a larger face, here it scores the same, for "
+    "following a child during growth or comparing ages. They need meshes that cover the same part of the face, and "
+    "scan noise doesn't scale with the face, so it weighs a little more on small ones. Each column is tested like the "
+    "measurements; they are related, so not independent findings.",
+    "Asymmetry figures: the colours are signed - red where the face lies further out than its mirror image, blue "
+    "where it lies further in. The values in the workbook are unsigned distances, so that outward and inward "
+    "asymmetry add up instead of cancelling out.",
     "Not used: ANOVA or Kruskal-Wallis between meshes - they need several independent values per mesh. The "
     "vertex deviations inside an asymmetry region are not independent (neighbouring vertices move together), "
     "so they can't serve as replicates.",
     "",
-    "Highlighting on the measurements sheet",
+    "Columns of the asymmetry sheet",
+    *_asymmetry_column_lines(),
+    "",
+    "Highlighting on the measurements and asymmetry sheets",
     "significant (Grubbs / generalized ESD): the measurement's header, and the values that differ",
     "flagged by the robust check only",
     "",
@@ -733,7 +786,7 @@ def _p_cell(cell, p: float | None) -> None:
     cell.number_format = "0.00E+00" if p < 1e-4 else "0.0000"
 
 
-def _write_statistics_sheet(ws, measurements, tests: dict[str, ColumnTest], identifiers: dict[str, list[str]]) -> None:
+def _write_statistics_sheet(ws, columns_out: list["_ExportColumn"], tests: dict[str, ColumnTest], identifiers: dict[str, list[str]]) -> None:
     """one row per measurement: descriptives, the omnibus test, the meshes
     the post-hoc step names, the robust check's flags - see
     craniumpy_core.batch_statistics."""
@@ -750,11 +803,11 @@ def _write_statistics_sheet(ws, measurements, tests: dict[str, ColumnTest], iden
     for cell in ws[1]:
         cell.font = _EXPORT_HEADER_FONT
         cell.fill = _EXPORT_HEADER_FILL
-    for row, m in enumerate(measurements, start=2):
-        t = tests[m.id]
-        names = identifiers[m.id]
-        ws.cell(row=row, column=col["measurement"], value=f"{m.name} ({m.abbreviation})")
-        ws.cell(row=row, column=col["unit"], value=_UNIT_BY_TYPE[m.type])
+    for row, c in enumerate(columns_out, start=2):
+        t = tests[c.key]
+        names = identifiers[c.key]
+        ws.cell(row=row, column=col["measurement"], value=c.label)
+        ws.cell(row=row, column=col["unit"], value=c.unit)
         ws.cell(row=row, column=col["n"], value=t.n)
         for name, value in zip(
             ("mean", "SD", "median", "min", "max", "Grubbs G"), (t.mean, t.sd, t.median, t.minimum, t.maximum, t.statistic)
@@ -777,47 +830,89 @@ def _write_statistics_sheet(ws, measurements, tests: dict[str, ColumnTest], iden
             ws.cell(row=row, column=col[differs]).font = Font(bold=True)
         if t.robust:
             ws.cell(row=row, column=col[robust]).fill = _ROBUST_FILL
-    ws.freeze_panes = "B2"
+    freeze_header(ws, "B1")  # the measurement names only
     for i, (_, width) in enumerate(columns):
         ws.column_dimensions[get_column_letter(i + 1)].width = width
 
 
-def _export_workbook(batch: dict) -> bytes:
-    """the measurements workbook: values per file, the per-measurement
-    test of whether any mesh differs from the rest (statistics and methods
-    sheets; the differing values highlighted on the measurements sheet), a
-    legend with each measurement's colour and side, and the files that
-    failed."""
-    measurements: list[FacialMeasurementDef] = list(batch["measurements"].values())
-    results: list[FacialBatchFileResult] = batch["results"]
-    _compute_deferred_asymmetry(batch, measurements, results)
+@dataclass
+class _ExportColumn:
+    """one value column of the measurements or the asymmetry sheet."""
 
-    columns = ["identifier"] + [_measurement_header(m) for m in measurements]
-    rows = []
-    for r in results:
-        row = {"identifier": r.filename}
-        for m in measurements:
-            value = r.values.get(m.id)
-            row[_measurement_header(m)] = "" if value is None else str(round(value, 4))
-        rows.append(row)
-    measurements_sheet = CohortExportSheet(title="measurements", columns=columns, rows=rows)
+    key: str
+    label: str  # "Name (ABBR)", "ABBR area" or "right half" - see _REGION_COLUMNS
+    unit: str  # "" for a number without one
+    values: dict[int, float]  # by row of results, measured meshes only
 
-    # the tested values: each measured mesh's own, by row of the sheet
-    value_rows: dict[str, list[int]] = {}
-    values: dict[str, list[float]] = {}
+    @property
+    def header(self) -> str:
+        return f"{self.label} [{self.unit}]" if self.unit else self.label
+
+
+def _measurement_label(m: FacialMeasurementDef) -> str:
+    """"Name (ABBR)", or just the name when the two are the same."""
+    return m.name if m.name == m.abbreviation or not m.abbreviation else f"{m.name} ({m.abbreviation})"
+
+
+def _export_columns(measurements: list[FacialMeasurementDef], results: list[FacialBatchFileResult]) -> list[_ExportColumn]:
+    """the measurements sheet's value columns, one per measurement."""
+    return [
+        _ExportColumn(
+            m.id, _measurement_label(m), _UNIT_BY_TYPE[m.type],
+            {i: float(r.values[m.id]) for i, r in enumerate(results) if r.status == "ok" and r.values.get(m.id) is not None},
+        )
+        for m in measurements
+    ]
+
+
+def _asymmetry_columns(batch: dict, measurements: list[FacialMeasurementDef], measured: list[_ExportColumn]) -> list[_ExportColumn]:
+    """the asymmetry sheet's value columns: each asymmetry measurement's own
+    value (the same key as on the measurements sheet) with its numbers
+    against its half of the face, then the values of the halves themselves,
+    once per half."""
+    regions = batch.get("asymmetry_regions", {})
+    results = batch["results"]
+    by_key = {c.key: c for c in measured}
+
+    def column(key: str, label: str, unit: str, attr: str, summaries: dict) -> _ExportColumn:
+        return _ExportColumn(
+            key, label, unit, {i: float(getattr(s, attr)) for i, s in summaries.items() if np.isfinite(getattr(s, attr))}
+        )
+
+    out = []
+    halves: dict[str, dict] = {}  # side -> row -> any region's summary on that half
     for m in measurements:
-        value_rows[m.id] = [i for i, r in enumerate(results) if r.status == "ok" and r.values.get(m.id) is not None]
-        values[m.id] = [float(results[i].values[m.id]) for i in value_rows[m.id]]
-    tests = homogeneity_tests(values)
+        if m.type != "asymmetry":
+            continue
+        own = by_key[m.id]
+        name = m.abbreviation or m.name
+        summaries = {i: regions[(results[i].filename, m.id)][1] for i in own.values if (results[i].filename, m.id) in regions}
+        halves.setdefault(m.side, {}).update(summaries)
+        out.append(_ExportColumn(m.id, name, own.unit, own.values))
+        out += [column(f"{m.id}:{c}", f"{name} {c}", unit, attr, summaries) for c, unit, attr, _ in _REGION_COLUMNS]
+    for side, summaries in halves.items():
+        out += [column(f"{side}:{c}", f"{side} {c}", unit, attr, summaries) for c, unit, attr, _ in _HALF_COLUMNS]
+    return out
 
-    wb = Workbook()
-    wb.remove(wb.active)
-    used_names: set[str] = set()
 
-    ws = wb.create_sheet(_sheet_name("measurements", 0, used_names))
-    _write_generic_sheet(ws, measurements_sheet, "facial_measurements_table")
-    for j, m in enumerate(measurements, start=2):
-        t = tests[m.id]
+def _write_values_sheet(
+    ws, columns_out: list[_ExportColumn], results: list[FacialBatchFileResult], tests: dict[str, ColumnTest], table_name: str
+) -> None:
+    """one row per mesh, one column per value, with the values the tests
+    single out highlighted (the reason in the cell's comment). no frozen
+    header: Excel sometimes draws a frozen row a second time below itself."""
+    rows = []
+    for i, r in enumerate(results):
+        row = {"identifier": r.filename}
+        for c in columns_out:
+            value = c.values.get(i)
+            row[c.header] = "" if value is None else str(round(value, 4))
+        rows.append(row)
+    columns = ["identifier"] + [c.header for c in columns_out]
+    _write_generic_sheet(ws, CohortExportSheet(title=ws.title, columns=columns, rows=rows), table_name, freeze=False)
+    for j, c in enumerate(columns_out, start=2):
+        t = tests[c.key]
+        tested_rows = sorted(c.values)  # the tested values' rows, in the order they were tested
         if t.significant:
             ws.cell(row=1, column=j).fill = _SIGNIFICANT_HEADER_FILL
             ws.cell(row=1, column=j).font = Font(bold=True)
@@ -833,15 +928,43 @@ def _export_workbook(batch: dict) -> bytes:
             notes.setdefault(f.index, []).append(f"flagged by the robust check: modified z = {f.z:.1f}")
         esd = {d.index for d in t.differing}
         for index, lines in notes.items():
-            cell = ws.cell(row=value_rows[m.id][index] + 2, column=j)
+            cell = ws.cell(row=tested_rows[index] + 2, column=j)
             cell.fill = _DIFFERING_FILL if index in esd else _ROBUST_FILL
             cell.comment = Comment("\n".join(lines), "CraniumPy")
 
-    stats_ws = wb.create_sheet(_sheet_name("statistics", 1, used_names))
-    _write_statistics_sheet(
-        stats_ws, measurements, tests,
-        {m.id: [results[i].filename for i in value_rows[m.id]] for m in measurements},
+
+def _export_workbook(batch: dict) -> bytes:
+    """the measurements workbook: values per file, the asymmetry
+    measurements' numbers against their half of the face on a sheet of
+    their own, the per-column test of whether any mesh differs from the rest (statistics
+    and methods sheets; the differing values highlighted on the
+    measurements sheet), a legend with each measurement's colour and side,
+    and the files that failed."""
+    measurements: list[FacialMeasurementDef] = list(batch["measurements"].values())
+    results: list[FacialBatchFileResult] = batch["results"]
+    _compute_deferred_asymmetry(batch, measurements, results)
+    columns_out = _export_columns(measurements, results)
+    asymmetry_out = _asymmetry_columns(batch, measurements, columns_out)
+    # each value tested once: the asymmetry sheet repeats the measurements' own
+    tested = list({c.key: c for c in asymmetry_out + columns_out}.values())
+    order = {c.key: i for i, c in enumerate(columns_out)}
+    tested.sort(key=lambda c: order.get(c.key, len(order)))
+    tests = homogeneity_tests({c.key: [c.values[i] for i in sorted(c.values)] for c in tested})
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    used_names: set[str] = set()
+
+    _write_values_sheet(
+        wb.create_sheet(_sheet_name("measurements", 0, used_names)), columns_out, results, tests, "facial_measurements_table"
     )
+    if asymmetry_out:
+        _write_values_sheet(
+            wb.create_sheet(_sheet_name("asymmetry", 0, used_names)), asymmetry_out, results, tests, "facial_asymmetry_table"
+        )
+
+    stats_ws = wb.create_sheet(_sheet_name("statistics", 1, used_names))
+    _write_statistics_sheet(stats_ws, tested, tests, {c.key: [results[i].filename for i in sorted(c.values)] for c in tested})
 
     legend_ws = wb.create_sheet(_sheet_name("legend", 2, used_names))
     legend_ws.append(["name", "abbreviation", "type", "unit", "geodesic", "color", "side"])
@@ -856,7 +979,6 @@ def _export_workbook(batch: dict) -> bytes:
         )
         swatch_cell = legend_ws.cell(row=i + 2, column=6)
         swatch_cell.fill = PatternFill(start_color=color_hex, end_color=color_hex, fill_type="solid")
-    legend_ws.freeze_panes = "A2"
     for col, width in zip("ABCDEFG", (24, 12, 10, 8, 10, 10, 14)):
         legend_ws.column_dimensions[col].width = width
 
@@ -865,7 +987,7 @@ def _export_workbook(batch: dict) -> bytes:
     for i, line in enumerate(_METHODS_TEXT, start=1):
         cell = methods_ws.cell(row=i, column=1, value=line)
         cell.alignment = Alignment(wrap_text=True, vertical="top")
-        if i == 1 or line in ("References", "Highlighting on the measurements sheet"):
+        if i == 1 or line in ("References", "Columns of the asymmetry sheet", "Highlighting on the measurements and asymmetry sheets"):
             cell.font = Font(bold=True)
         if line in _METHODS_KEY:
             cell.fill = _METHODS_KEY[line]
@@ -949,11 +1071,23 @@ def _landmarks_file(batch: dict, eid: str) -> dict:
 
 @router.post("/batch/{batch_id}/export-folder", response_model=FacialExportFolderResponse)
 def export_batch_folder(batch_id: str, request: FacialExportFolderRequest) -> FacialExportFolderResponse:
-    """the batch export written to disk (see FacialExportFolderRequest):
-    facial_measurements_{id}.xlsx, landmarks_{id}.json and, with figures,
-    figures_{id}/{stem}_{kind}_{id}.png per mesh plus
-    figures_{id}/overview/overview_{id}_{n}.png sheets. every name carries
-    the export id."""
+    """the batch export written to disk (see FacialExportFolderRequest),
+    every name carrying the export id:
+
+        {folder}/
+            facial_measurements_{id}.xlsx
+            landmarks_{id}.json
+            figures_{id}/                       only with figure kinds
+                measurements/                   only the kinds asked for
+                    {stem}_measurements_{id}.png
+                    overview/overview_measurements_{id}_{n}.png
+                clean/                          the same layout
+                asymmetry/
+                    full/                       the whole heatmap
+                        {stem}_asymmetry_full_{id}.png
+                        overview/overview_asymmetry_full_{id}_{n}.png
+                    {abbreviation}/             its region alone, per asymmetry measurement
+    """
     batch = _get_batch(batch_id)
     eid = export_id(batch_id)
     if request.dest_dir:
@@ -964,8 +1098,12 @@ def export_batch_folder(batch_id: str, request: FacialExportFolderRequest) -> Fa
     if not dest_dir.is_dir():
         raise HTTPException(status_code=400, detail=f"not a folder: {dest_dir}")
     folder = _sanitize_filename(request.folder_name.strip(), extension="", default=eid) if request.folder_name and request.folder_name.strip() else eid
+    kinds = [k for k in ("measurements", "asymmetry", "clean") if k in request.figure_kinds]
+    has_asymmetry = any(m.type == "asymmetry" for m in batch["measurements"].values())
+    if "asymmetry" in kinds and not has_asymmetry:
+        raise HTTPException(status_code=400, detail="asymmetry figures need an asymmetry measurement in the batch")
     vrange = None
-    if request.figures and (request.heatmap_min is not None or request.heatmap_max is not None):
+    if "asymmetry" in kinds and (request.heatmap_min is not None or request.heatmap_max is not None):
         if request.heatmap_min is None or request.heatmap_max is None:
             low, high = batch_heatmap_range(batch)
         vrange = (
@@ -985,8 +1123,12 @@ def export_batch_folder(batch_id: str, request: FacialExportFolderRequest) -> Fa
         landmarks = out_dir / f"landmarks_{eid}.json"
         landmarks.write_text(json.dumps(_landmarks_file(batch, eid), indent=2), encoding="utf-8")
         written.append(landmarks.name)
-        if request.figures:
-            written += _write_figures(batch, out_dir / f"figures_{eid}", eid, request.figure_kind, vrange)
+        fig_dir = out_dir / f"figures_{eid}"
+        for kind in kinds:
+            if kind == "asymmetry":
+                written += _write_asymmetry_figures(batch, fig_dir, eid, vrange)
+            else:
+                written += _write_figures(batch, fig_dir, eid, kind)
     except PermissionError as exc:
         # on Windows a file open elsewhere (the workbook in Excel, a figure
         # in a viewer) can't be overwritten
@@ -1003,24 +1145,36 @@ def _symmetric(max_abs: float) -> tuple[float, float]:
     return (-max_abs, max_abs)
 
 
+def _asymmetry_sides(batch: dict) -> list[str]:
+    """the halves of the face the batch's asymmetry measurements lie on -
+    the ones its heatmaps show."""
+    return sorted({m.side for m in batch["measurements"].values() if m.type == "asymmetry" and m.side})
+
+
 def batch_heatmap_range(batch: dict) -> tuple[float, float]:
-    """the colour range every heatmap of this batch is drawn with unless
-    the export sets its own: +/- heatmap_range over all its measured meshes
-    together. needs each mesh's mirror fit (kept for the export and its
-    asymmetry values, see _mirror_of); the range itself is kept too."""
+    """the colour range every asymmetry figure of this batch is drawn with
+    unless the export sets its own: +/- heatmap_range of the signed
+    deviation over the shown halves of all its measured meshes together.
+    needs each mesh's mirror fit (kept for the export and its asymmetry
+    values, see _mirror_of); the range itself is kept too."""
+    sides = _asymmetry_sides(batch)
+    if not sides:
+        raise HTTPException(status_code=400, detail="this batch has no asymmetry measurement")
     if "heatmap_range" not in batch:
-        heatmaps = []
+        shown = []
         for r in batch["results"]:
             if r.status != "ok":
                 continue
             try:
                 mesh = load_mesh(Path(batch["mesh_paths_by_filename"][r.filename]))
-                heatmaps.append(_mirror_of(batch, r.filename, mesh)[0])
+                deviation = _mirror_of(batch, r.filename, mesh)[0]
             except Exception:  # noqa: BLE001 - a mesh that can't be mirrored has no heatmap to range over
                 continue
-        if not heatmaps:
+            x = np.asarray(mesh.vertices)[:, 0]
+            shown += [deviation[x <= 0 if side == "right" else x >= 0] for side in sides]
+        if not shown:
             raise HTTPException(status_code=400, detail="no mesh of this batch could be mirrored")
-        batch["heatmap_range"] = _symmetric(heatmap_range(*heatmaps))
+        batch["heatmap_range"] = _symmetric(heatmap_range(*shown))
     return batch["heatmap_range"]
 
 
@@ -1030,54 +1184,87 @@ def get_batch_heatmap_range(batch_id: str) -> FacialHeatmapRangeResponse:
     return FacialHeatmapRangeResponse(min=low, max=high)
 
 
-def _write_figures(
-    batch: dict, fig_dir: Path, eid: str, kind: str, heatmap_vrange: tuple[float, float] | None = None
-) -> list[str]:
-    """one figure per measured mesh (see api/facial_figures.py) and the
-    overview sheets; every heatmap on one colour range - heatmap_vrange
-    when given, otherwise the batch's own (batch_heatmap_range)."""
-    measurements: list[FacialMeasurementDef] = list(batch["measurements"].values())
-    ok = [r for r in batch["results"] if r.status == "ok"]
-    meshes = {}
-    for r in ok:
+def _write_overviews(out: Path, rel: str, name: str, eid: str, labelled: list[tuple[str, bytes]], vrange=None) -> list[str]:
+    written = []
+    for i, sheet in enumerate(overview_pngs(labelled, vrange), start=1):
+        (out / "overview").mkdir(parents=True, exist_ok=True)
+        filename = f"overview_{name}_{eid}_{i:02d}.png"
+        (out / "overview" / filename).write_bytes(sheet)
+        written.append(f"{rel}/overview/{filename}")
+    return written
+
+
+def _write_asymmetry_figures(batch: dict, fig_dir: Path, eid: str, vrange: tuple[float, float] | None = None) -> list[str]:
+    """fig_dir/asymmetry/: full/ with each measured mesh's whole heatmap (the
+    halves of the face the measurements lie on), and a folder per asymmetry
+    measurement, named by its abbreviation, with only its region coloured -
+    the same colours at the same place as in the full one. everything on
+    one range: vrange when given, otherwise the batch's own
+    (batch_heatmap_range). needs the regions _compute_deferred_asymmetry
+    leaves, i.e. the workbook first."""
+    asym = [m for m in batch["measurements"].values() if m.type == "asymmetry"]
+    sides = _asymmetry_sides(batch)
+    vrange = vrange or batch_heatmap_range(batch)
+    regions = batch.get("asymmetry_regions", {})
+
+    # a folder each; told apart without upper/lower case, as Windows does
+    tags, used = {}, {"full"}
+    for m in asym:
+        base = tag = _sanitize_filename(m.abbreviation or m.name, extension="", default=m.id)
+        n = 2
+        while tag.casefold() in used:
+            tag, n = f"{base}_{n}", n + 1
+        used.add(tag.casefold())
+        tags[m.id] = tag
+
+    written: list[str] = []
+    labelled: dict[str, list[tuple[str, bytes]]] = {tag: [] for tag in ("full", *tags.values())}
+    for r in batch["results"]:
+        if r.status != "ok":
+            continue
         try:
-            meshes[r.filename] = load_mesh(Path(batch["mesh_paths_by_filename"][r.filename]))
+            mesh = load_mesh(Path(batch["mesh_paths_by_filename"][r.filename]))
+            deviation = _mirror_of(batch, r.filename, mesh)[0]
+        except Exception:  # noqa: BLE001 - a file gone since, or one that can't be mirrored, has no heatmap
+            continue
+        stem = stem_from_filename(r.filename)
+        drawn = [("full", [half_face_region(mesh, side) for side in sides], None)]
+        drawn += [
+            (tags[m.id], [regions[(r.filename, m.id)][0]], m.color or None)
+            for m in asym
+            if (r.filename, m.id) in regions and r.values.get(m.id) is not None
+        ]
+        figures = asymmetry_figures(mesh, [(shown, outline) for _, shown, outline in drawn], deviation, vrange)
+        for (tag, _, _), (png, tile) in zip(drawn, figures):
+            out = fig_dir / "asymmetry" / tag
+            out.mkdir(parents=True, exist_ok=True)
+            name = f"{stem}_asymmetry_{tag}_{eid}.png"
+            (out / name).write_bytes(png)
+            written.append(f"{fig_dir.name}/asymmetry/{tag}/{name}")
+            labelled[tag].append((stem, tile))
+    for tag, tiles in labelled.items():
+        written += _write_overviews(fig_dir / "asymmetry" / tag, f"{fig_dir.name}/asymmetry/{tag}", f"asymmetry_{tag}", eid, tiles, vrange)
+    return written
+
+
+def _write_figures(batch: dict, fig_dir: Path, eid: str, kind: str) -> list[str]:
+    """fig_dir/{kind}/: one figure per measured mesh, "measurements" (drawn
+    on) or "clean", and the overview sheets."""
+    measurements: list[FacialMeasurementDef] = list(batch["measurements"].values())
+    out = fig_dir / kind
+    rel = f"{fig_dir.name}/{kind}"
+    written, labelled = [], []
+    for r in batch["results"]:
+        if r.status != "ok":
+            continue
+        try:
+            mesh = load_mesh(Path(batch["mesh_paths_by_filename"][r.filename]))
         except Exception:  # noqa: BLE001 - a file gone since the batch ran is left out
             continue
-    heatmaps = {}
-    if kind in ("heatmap", "both"):
-        for name, mesh in meshes.items():
-            try:
-                heatmaps[name] = _mirror_of(batch, name, mesh)[0]
-            except Exception:  # noqa: BLE001 - drawn without a heatmap
-                continue
-        if heatmaps and heatmap_vrange is None and len(heatmaps) == len(meshes):
-            batch.setdefault("heatmap_range", _symmetric(heatmap_range(*heatmaps.values())))
-            heatmap_vrange = batch["heatmap_range"]
-    vrange = None
-    if heatmaps:
-        vrange = heatmap_vrange or _symmetric(heatmap_range(*heatmaps.values()))
-
-    fig_dir.mkdir(parents=True, exist_ok=True)
-    (fig_dir / "overview").mkdir(exist_ok=True)
-    written, labelled = [], []
-    for r in ok:
-        mesh = meshes.get(r.filename)
-        if mesh is None:
-            continue
-        heatmap = heatmaps.get(r.filename)
-        png = face_figure_png(mesh, kind, measurements=measurements, result=r, heatmap=heatmap, vrange=vrange)
+        png = face_figure_png(mesh, measurements=measurements, result=r if kind == "measurements" else None)
+        out.mkdir(parents=True, exist_ok=True)
         name = f"{stem_from_filename(r.filename)}_{kind}_{eid}.png"
-        (fig_dir / name).write_bytes(png)
-        written.append(f"{fig_dir.name}/{name}")
-        tile = png
-        if vrange is not None and heatmap is not None:  # the sheet has one colour bar for all
-            tile = face_figure_png(
-                mesh, kind, measurements=measurements, result=r, heatmap=heatmap, vrange=vrange, colorbar=False, dpi=OVERVIEW_TILE_DPI
-            )
-        labelled.append((stem_from_filename(r.filename), tile))
-    for i, sheet in enumerate(overview_pngs(labelled, vrange), start=1):
-        name = f"overview_{eid}_{i:02d}.png"
-        (fig_dir / "overview" / name).write_bytes(sheet)
-        written.append(f"{fig_dir.name}/overview/{name}")
-    return written
+        (out / name).write_bytes(png)
+        written.append(f"{rel}/{name}")
+        labelled.append((stem_from_filename(r.filename), png))
+    return written + _write_overviews(out, rel, kind, eid, labelled)
