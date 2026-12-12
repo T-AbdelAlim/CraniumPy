@@ -94,7 +94,7 @@ Or press **"automated landmarking"** to have them placed for you. It finds the h
 
 Always look at the result before pressing "align". A point the detector is unsure about gets a **"check: ..."** note in the panel (a weak local match, left and right tragus at clearly different distances from the sellion, a shallow nasal root, or an ambiguous head pose). Ctrl- or Alt-drag any point to correct it - the note disappears once you've moved it. **"reset"** removes the automatically placed points too, and is needed to run automated landmarking again once the mesh is aligned.
 
-On 91 trigonocephaly scans (randomly rotated and moved, cross-validated by patient), the median distance to the manual picks was about 1.3 mm for the subnasale and 1.7-2.0 mm for the tragi. Most larger errors are flagged, but not all of them, which is why the check above matters.
+We tested this on scans that we annotated manually (randomly rotated and moved, cross-validated by patient). The median distance to the manual picks was about 1.3 mm for the subnasale and 1.7-2.0 mm for the tragi. Most larger errors are flagged, but not all of them, which is why the check above matters.
 
 For cranial analysis, a checkbox unlocks a 4th, optional landmark (e.g. subnasale). It takes over the registration/clip/display frame for the mesh you see and save, while the actual measurements and the saved 2D figure always stay anchored on sellion. Picking (or clearing) this 4th landmark automatically switches the compare-against template to the matching shipped one - full-head with or without center-of-mass correction to match your own setting.
 
