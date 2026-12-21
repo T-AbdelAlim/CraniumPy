@@ -56,8 +56,11 @@ export default function UploadPanel({ onUploaded }) {
     setMeshPath(meshLabel);
     setStatus("Uploading...");
     try {
-      const { sessionId, vertexCount, faceCount, registeredFrame } = await doOpen();
-      setStatus(`${vertexCount} vertices, ${faceCount} faces`);
+      const { sessionId, vertexCount, faceCount, registeredFrame, shownVertexCount } = await doOpen();
+      setStatus(
+        `${vertexCount} vertices, ${faceCount} faces` +
+          (shownVertexCount ? `. Large scan: shown with ${shownVertexCount} vertices, processed at full resolution.` : "")
+      );
       onUploaded({ sessionId, meshLabel, filePath, selectionHasTexture: hasTextureFile(names), registeredFrame });
     } catch (err) {
       setStatus(`Upload failed: ${err.message}`);

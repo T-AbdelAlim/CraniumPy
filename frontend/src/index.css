@@ -386,6 +386,42 @@ label.checkbox:has(input:disabled) {
   cursor: not-allowed;
 }
 
+/* --- find protrusions (Preprocessing workspace) --- */
+
+.protrusion-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+  font-size: 0.8rem;
+}
+
+.protrusion-list li {
+  padding: 0.25rem 0.3rem;
+  border-radius: 4px;
+}
+
+.protrusion-list li:hover {
+  background: var(--bg-subtle);
+}
+
+.protrusion-note {
+  display: block;
+  color: var(--text-muted);
+}
+
+.scan-quality {
+  margin-top: 0.75rem;
+}
+
+.scan-quality-warning {
+  color: var(--warning);
+}
+
+.protrusion-warning {
+  color: var(--warning);
+  font-size: 0.8rem;
+}
+
 /* --- target picker (Preprocessing workspace) --- */
 
 .target-picker-header {

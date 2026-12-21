@@ -24,6 +24,40 @@ class AutoLandmarksResponse(BaseModel):
     flags: dict[str, str]
 
 
+class ProtrusionArea(BaseModel):
+    """one area that sticks out of the head, see craniumpy_core.protrusions.
+    triangles are flat x,y,z triplets in the frame of the mesh on screen."""
+
+    id: int
+    kind: Literal["sharp", "bulge", "added"]
+    area_cm2: float
+    height_mm: float
+    location: str
+    triangles: list[float]
+
+
+class ProtrusionsResponse(BaseModel):
+    areas: list[ProtrusionArea]
+    # how much of the vault has no surface, when that's enough to matter
+    missing_percent: float | None = None
+
+
+class AddProtrusionRequest(BaseModel):
+    """an area pointed out by hand - point is on the mesh on screen."""
+
+    point: LandmarkPoint
+    radius: float = Field(default=5.0, ge=2.0, le=15.0)
+
+
+class RemoveProtrusionsRequest(BaseModel):
+    # empty puts the uploaded scan back
+    ids: list[int]
+
+
+class RemoveProtrusionsResponse(BaseModel):
+    removed: int
+
+
 class ClippingConfig(BaseModel):
     # leave as None to get the usual clip for the target (cranial for cranium,
     # facial for face). "manual" needs both plane fields below - comes from
@@ -212,6 +246,8 @@ class UploadResponse(BaseModel):
     # (see cohort.registered_frame) - what "preprocessing already
     # performed" measures it as by default
     registered_frame: Literal["cranium", "face"] | None = None
+    # set when the viewer gets a light copy instead of the scan itself
+    shown_vertex_count: int | None = None
 
 
 class OpenFromPathsRequest(BaseModel):
@@ -430,6 +466,13 @@ class FrontalBossingResponse(BaseModel):
     horizontal: LandmarkPoint
 
 
+class ScanQualityResponse(BaseModel):
+    """see pipeline.ScanQuality"""
+
+    score: int
+    open_at_cut: bool
+
+
 class ResultsResponse(BaseModel):
     landmarks: list[LandmarkPoint]
     vertex_count: int
@@ -440,6 +483,7 @@ class ResultsResponse(BaseModel):
     # True when an alt_frontal_landmark was given and the shown/saved mesh
     # is in that frame instead of the sellion one - see AnalyzeRequest
     used_alt_frontal: bool = False
+    scan_quality: ScanQualityResponse | None = None
 
 
 # --- cohort / batch-analysis workspace -------------------------------

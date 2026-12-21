@@ -11,6 +11,9 @@ from pathlib import Path
 
 import numpy as np
 import trimesh
+from trimesh.exchange.obj import parse_mtl
+from trimesh.visual import TextureVisuals
+from trimesh.visual.material import SimpleMaterial
 
 
 def strip_uninteresting_vertex_colors(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
@@ -44,6 +47,81 @@ def load_mesh(path: str | Path) -> trimesh.Trimesh:
     if not isinstance(mesh, trimesh.Trimesh):
         raise ValueError(f"{path} did not load as a single triangle mesh (got {type(mesh)!r})")
     return strip_uninteresting_vertex_colors(mesh)
+
+
+def read_plain_obj(data: bytes, resolver=None) -> trimesh.Trimesh | None:
+    """a .obj of nothing but triangles with at most one material - what
+    scanners export - read about 20 times faster than trimesh does it, which
+    is over a minute on a scan of a million vertices. None for anything out
+    of the ordinary (quads, several materials, relative indices), that's for
+    trimesh to work out."""
+    v, vt, f = [], [], []
+    materials = set()
+    library = None
+    for line in data.split(b"\n"):
+        kind = line[:2]
+        if kind == b"v ":
+            v.append(line[2:])
+        elif kind == b"f ":
+            f.append(line[2:])
+        elif kind == b"vt":
+            vt.append(line[3:])
+        elif kind == b"us":
+            materials.add(line.strip())
+        elif kind == b"mt" and library is None:
+            library = line[6:].decode("utf-8", "replace").strip()
+    if not v or not f or len(materials) > 1:
+        return None
+
+    try:
+        points = np.array(b" ".join(v).split(), dtype=np.float64).reshape(len(v), -1)
+        # every corner written the same way: "1", "1/2", "1/2/3" or "1//3"
+        if {len(line.split()) for line in f} != {3}:
+            return None
+        text = b" ".join(f)
+        slashes = {line.count(b"/") for line in f}
+        without_uv = b"//" in text
+        if len(slashes) != 1 or (without_uv and text.count(b"//") != 3 * len(f)):
+            return None
+        index = np.array(text.replace(b"/", b" ").split(), dtype=np.int64).reshape(len(f), 3, -1)
+        if index.min() < 1 or index[:, :, 0].max() > len(points):
+            return None
+        corners = index[:, :, 0] - 1
+        uv_index = index[:, :, 1] - 1 if index.shape[2] > 1 and not without_uv else None
+        uv = np.array(b" ".join(vt).split(), dtype=np.float64).reshape(len(vt), -1)[:, :2] if uv_index is not None else None
+        if uv is not None and uv_index.max() >= len(uv):
+            return None
+    except ValueError:
+        return None
+    if points.shape[1] not in (3, 6):
+        return None
+
+    colors = points[:, 3:] if points.shape[1] == 6 else None
+    points = points[:, :3]
+    if uv is None:
+        mesh = trimesh.Trimesh(vertices=points, faces=corners, process=False)
+        if colors is not None:
+            colors = colors if colors.max() <= 1 else colors / 255
+            mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=(colors * 255).round().astype(np.uint8))
+        return mesh
+
+    # one vertex per combination of position and texture coordinate
+    _, first, faces = np.unique(
+        corners.ravel() * len(uv) + uv_index.ravel(), return_index=True, return_inverse=True
+    )
+    material = None
+    if library:
+        try:
+            found = list(parse_mtl(resolver[library], resolver=resolver).values())
+            material = SimpleMaterial(**found[0]) if len(found) == 1 else None
+        except Exception:  # noqa: BLE001 - no .mtl next to it, same as trimesh: just no texture
+            material = None
+    return trimesh.Trimesh(
+        vertices=points[corners.ravel()[first]],
+        faces=faces.reshape(-1, 3),
+        process=False,
+        visual=TextureVisuals(uv=uv[uv_index.ravel()[first]], material=material),
+    )
 
 
 def save_mesh(mesh: trimesh.Trimesh, path: str | Path) -> None:

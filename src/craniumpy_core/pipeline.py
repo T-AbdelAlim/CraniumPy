@@ -31,7 +31,17 @@ import trimesh
 from scipy.spatial import cKDTree
 
 from .asymmetry import AsymmetryResult, calculate_asymmetry
-from .clipping import clip_plane, cranial_clip, facial_clip, landmark_plane
+from .clipping import (
+    CRANIAL_TRIM_SPHERE_CENTER,
+    CRANIAL_TRIM_SPHERE_RADIUS,
+    FACIAL_TRIM_SPHERE_CENTER,
+    FACIAL_TRIM_SPHERE_RADIUS_FACTOR,
+    adjusted_trim_sphere,
+    clip_plane,
+    cranial_clip,
+    facial_clip,
+    landmark_plane,
+)
 from .craniometrics import (
     CranioMeasurements,
     FrontalBossingResult,
@@ -43,12 +53,36 @@ from .craniometrics import (
 )
 from .registration.nicp import register_template
 from .registration.rigid import RigidTransform, landmark_align, procrustes_fit
-from .remesh import RepairMethod, ResampleMethod, clean_boundary, keep_largest_component, repair_mesh, resample_mesh
+from .remesh import (
+    RepairMethod,
+    ResampleMethod,
+    clean_boundary,
+    hole_edges,
+    keep_largest_component,
+    repair_mesh,
+    repair_scan,
+    resample_mesh,
+)
 
 AnalysisTarget = Literal["cranium", "face"]
 ClipMode = Literal["cranial", "facial", "manual"]
 
 ProgressCallback = Callable[[str, str], None]
+
+# how far below the landmark plane rough_bounding_clip cuts: this times the
+# distance between the tragi, at least ROUGH_BOTTOM_MARGIN mm. the chin is
+# about 0.65 of it below the plane on the infant template and 0.9 on an
+# adult scan - a fixed 100 mm cut adult chins off.
+ROUGH_BOTTOM_FACTOR = 1.1
+ROUGH_BOTTOM_MARGIN = 100.0
+
+
+def rough_bottom_margin(landmarks: np.ndarray) -> float:
+    landmarks = np.asarray(landmarks, dtype=np.float64)
+    return max(ROUGH_BOTTOM_MARGIN, ROUGH_BOTTOM_FACTOR * float(np.linalg.norm(landmarks[1] - landmarks[2])))
+# share of an opening's edge inside the measured part from which
+# scan_quality reports it
+OPEN_AT_CUT = 0.15
 
 
 def _report(on_progress: ProgressCallback | None, stage: str, detail: str = "") -> None:
@@ -100,6 +134,7 @@ def register(
     target: AnalysisTarget = "cranium",
     com_translation: bool = True,
     on_progress: ProgressCallback | None = None,
+    overview: trimesh.Trimesh | None = None,
 ) -> RegistrationResult:
     """rigidly registers the mesh using the 3 landmarks you give it (sellion,
     left_tragus, right_tragus, in the mesh's own coordinates).
@@ -109,6 +144,10 @@ def register(
     Z-only center-of-mass nudge (helps smooth out variance from imprecise
     landmark picking), and for facial targets, re-centering so the sellion
     ends up sitting at the origin.
+
+    overview: the whole head, in the same coordinates as mesh, for when mesh
+    itself is only a part of it (see region_crop) - the center of mass has
+    to come from all of it.
     """
     landmarks = np.asarray(landmarks, dtype=np.float64)
     if landmarks.shape != (3, 3):
@@ -130,7 +169,10 @@ def register(
         # decimated proxy so this stays fast on a raw 100k+-vertex scan -
         # nothing downstream needs this precise, harmonize() re-centers
         # again later on the small final mesh anyway
-        proxy = resample_mesh(registered_mesh, n_vertices=20_000)
+        whole = registered_mesh
+        if overview is not None:
+            whole = trimesh.Trimesh(vertices=transform.apply(np.asarray(overview.vertices)), faces=overview.faces, process=False)
+        proxy = resample_mesh(whole, n_vertices=20_000)
         com = slice_center_of_mass(proxy)
         z_offset = np.array([0.0, 0.0, com[2]])
         registered_mesh.vertices = registered_mesh.vertices - z_offset
@@ -177,7 +219,7 @@ def rough_bounding_clip(
     alt_frontal_landmark: np.ndarray | None = None,
     side_margin: float = 50.0,
     front_margin: float = 50.0,
-    bottom_margin: float = 100.0,
+    bottom_margin: float | None = None,
 ) -> trimesh.Trimesh:
     """crops the raw, unrepaired mesh down to a generous area around the
     head before the expensive repair step - repair's runtime scales with
@@ -202,7 +244,8 @@ def rough_bounding_clip(
     for a single point in isolation, so this takes both when given) - the
     ellipse's own x/z reach in each of those individual directions matches
     those margins exactly, same as the box's did; only the diagonal corners
-    between them are now rounded off. bottom_margin extends below the same
+    between them are now rounded off. bottom_margin (default: see
+    rough_bottom_margin, it scales with the head) extends below the same
     landmark plane cranial_clip's own final cut uses (see
     clipping.landmark_plane) - not the flat y=0 you'd get from a naive
     axis-aligned box, so it stays a true margin even on a head registered
@@ -244,11 +287,151 @@ def rough_bounding_clip(
 
     result = trimesh.Trimesh(vertices=transform.apply(np.asarray(mesh.vertices)), faces=mesh.faces, process=False)
     result = _clip_frontal_ellipse(result, x_center, x_semi_axis, z_center, z_semi_axis)
+    if bottom_margin is None:
+        bottom_margin = rough_bottom_margin(landmarks)
     result = clip_plane(result, normal=plane_normal, origin=plane_origin - plane_normal * bottom_margin)
 
     return trimesh.Trimesh(
         vertices=transform.inverse_apply(np.asarray(result.vertices)), faces=result.faces, process=False
     )
+
+
+def region_crop(
+    mesh: trimesh.Trimesh,
+    landmarks: np.ndarray,
+    target: AnalysisTarget,
+    alt_frontal_landmark: np.ndarray | None = None,
+    sphere_center_offset=None,
+    sphere_radius: float | None = None,
+    margin: float = 15.0,
+) -> trimesh.Trimesh:
+    """the part of the scan cranial_clip/facial_clip is going to keep, plus
+    margin mm - a second, much tighter step after rough_bounding_clip for
+    very large scans, where everything around it costs repair time at full
+    resolution.
+
+    tight enough that the center of mass and the head circumference height
+    can't be read off it anymore, so it always goes together with a light
+    copy of the whole head (the overview in register)."""
+    mesh = rough_bounding_clip(mesh, landmarks, alt_frontal_landmark=alt_frontal_landmark)
+    points = np.asarray(mesh.vertices)
+    landmarks = np.asarray(landmarks, dtype=np.float64)
+    frames = [landmarks]
+    if target == "cranium" and alt_frontal_landmark is not None:
+        frames.append(np.array([alt_frontal_landmark, landmarks[1], landmarks[2]], dtype=np.float64))
+
+    keep = np.zeros(len(points), dtype=bool)
+    for frame in frames:
+        transform = landmark_align(frame)
+        at, marks = transform.apply(points), transform.apply(frame)
+        if target == "face":
+            at, marks = at - marks[0], marks - marks[0]
+            center, radius = adjusted_trim_sphere(
+                FACIAL_TRIM_SPHERE_CENTER,
+                np.linalg.norm(marks[1] - marks[2]) * FACIAL_TRIM_SPHERE_RADIUS_FACTOR,
+                sphere_center_offset,
+                sphere_radius,
+            )
+            above = at[:, 2] - marks[:, 2].mean()
+        else:
+            center, radius = adjusted_trim_sphere(
+                CRANIAL_TRIM_SPHERE_CENTER, CRANIAL_TRIM_SPHERE_RADIUS, sphere_center_offset, sphere_radius
+            )
+            # the center-of-mass correction still moves the head along z
+            # under this sphere
+            radius += 40.0
+            normal, origin = landmark_plane(marks)
+            above = (at - origin) @ normal
+        keep |= (above > -margin) & (np.linalg.norm(at - center, axis=1) < radius + margin)
+
+    faces = np.asarray(mesh.faces)
+    faces = faces[keep[faces].all(axis=1)]
+    if len(faces) == 0:
+        raise ValueError("no surface around the landmarks - check that they are on the head")
+    used, index = np.unique(faces, return_inverse=True)
+    return trimesh.Trimesh(vertices=points[used], faces=index.reshape(-1, 3), process=False)
+
+
+def clip_region(
+    landmarks: np.ndarray, target: AnalysisTarget, alt_frontal_landmark: np.ndarray | None = None
+) -> Callable[[np.ndarray], np.ndarray]:
+    """True for the points in the part the clip keeps: above the landmark
+    plane for the cranium (through the secondary frontal landmark if there
+    is one), in front of the facial depth plane and inside the trim sphere
+    for the face. never the bottom of rough_bounding_clip, which is a cut
+    and not a hole in the scan. landmarks in the same coordinates as the
+    points."""
+    landmarks = np.asarray(landmarks, dtype=np.float64)
+    if target == "cranium" and alt_frontal_landmark is not None:
+        landmarks = np.array([alt_frontal_landmark, landmarks[1], landmarks[2]], dtype=np.float64)
+    transform = landmark_align(landmarks)
+    marks = transform.apply(landmarks)
+    normal, origin = landmark_plane(marks)
+    if target != "face":
+        return lambda points: (transform.apply(np.asarray(points)) - origin) @ normal > 0
+
+    # facial_clip works in the frame with sellion at the origin
+    sellion = marks[0]
+    depth = marks[:, 2].mean()
+    center = np.asarray(FACIAL_TRIM_SPHERE_CENTER, dtype=np.float64)
+    radius = np.linalg.norm(marks[1] - marks[2]) * FACIAL_TRIM_SPHERE_RADIUS_FACTOR
+    bottom = rough_bottom_margin(landmarks)
+
+    def inside(points: np.ndarray) -> np.ndarray:
+        at = transform.apply(np.asarray(points))
+        above_crop = (at - origin) @ normal > 2.0 - bottom
+        return (at[:, 2] > depth) & (np.linalg.norm(at - sellion - center, axis=1) < radius) & above_crop
+
+    return inside
+
+
+@dataclass
+class ScanQuality:
+    """how much of the measured part of a repaired scan was really scanned.
+    score: 0-100, the scanned share of its surface, the rest was filled in
+    by repair. open_at_cut: an opening crosses the cutting plane and was
+    left open (most of its edge lies outside the measured part, see
+    remesh.repair_scan), so the volume may come out too low. one that only
+    grazes the plane doesn't count: on 60 scans those were the ones whose
+    volume was fine."""
+
+    score: int
+    open_at_cut: bool
+
+
+def scan_quality(before: trimesh.Trimesh, after: trimesh.Trimesh, inside: Callable[[np.ndarray], np.ndarray]) -> ScanQuality:
+    """before: the mesh that went into the repair, after: what came out.
+    repair keeps the scanned vertices where they are, every new one is
+    filled in."""
+    vertices, faces = np.asarray(after.vertices), np.asarray(after.faces)
+    scanned = cKDTree(np.asarray(before.vertices)).query(vertices, distance_upper_bound=1e-5)[0] < 1e-5
+    triangles = vertices[faces]
+    area = np.linalg.norm(np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]), axis=1)
+    measured = inside(triangles.mean(axis=1))
+    filled = ~scanned[faces].any(axis=1)
+    total = area[measured].sum()
+    share = 1.0 - area[measured & filled].sum() / total if total > 0 else 1.0
+    within = inside(vertices)
+    open_at_cut = any(within[np.unique(hole)].mean() >= OPEN_AT_CUT for hole in hole_edges(vertices, faces))
+    return ScanQuality(score=int(round(100 * share)), open_at_cut=bool(open_at_cut))
+
+
+def _repair(
+    mesh: trimesh.Trimesh,
+    method: RepairMethod,
+    landmarks: np.ndarray | None = None,
+    target: AnalysisTarget | None = None,
+    alt_frontal_landmark: np.ndarray | None = None,
+) -> trimesh.Trimesh:
+    """repair before a clip: holes on the kept side of the cutting plane are
+    always filled, the rest only when small (see remesh.repair_scan).
+    without landmarks and target (a manual clip) it goes by size alone."""
+    if method != "pymeshfix":
+        return repair_mesh(mesh, method=method)
+    inside = None
+    if landmarks is not None and target is not None:
+        inside = clip_region(landmarks, target, alt_frontal_landmark)
+    return repair_scan(mesh, inside=inside)
 
 
 def _clip_frontal_ellipse(
@@ -336,7 +519,7 @@ def harmonize(
     result = mesh
     if repair:
         _report(on_progress, "repair", f"repairing mesh ({repair_method})")
-        result = repair_mesh(result, method=repair_method)
+        result = _repair(result, repair_method, *((landmarks, target) if clip_mode != "manual" else ()))
 
     _report(on_progress, "clip", f"clipping ({clip_mode})")
     if clip_mode == "manual":
@@ -534,6 +717,7 @@ def register_and_clip_cranial(
     sphere_center_offset=None,
     sphere_radius: float | None = None,
     on_progress: ProgressCallback | None = None,
+    overview: trimesh.Trimesh | None = None,
 ) -> CranialClipResult:
     """the "Clip" half of the cranial pipeline: register + repair + clip +
     boundary cleanup, no resample. split out from analyze_cranial (which is
@@ -566,10 +750,17 @@ def register_and_clip_cranial(
     split across two calls now instead of one. trim_rear_neck stays tied
     to the real com_translation setting either way, since that's about
     the clip geometry itself, not the post-resample recenter.
-    """
-    com_z = _sellion_com_z_offset(mesh, landmarks) if (alt_frontal_landmark is not None and com_translation) else None
 
-    sellion_reg = register(mesh, landmarks, target="cranium", com_translation=com_translation, on_progress=on_progress)
+    overview: a light copy of the whole head, when mesh is only the
+    region_crop of a very large scan. the center of mass comes from it, and
+    the registered (pre-clip) meshes in the result are the overview, not the
+    crop.
+    """
+    com_z = _sellion_com_z_offset(mesh if overview is None else overview, landmarks) if (alt_frontal_landmark is not None and com_translation) else None
+
+    sellion_reg = register(
+        mesh, landmarks, target="cranium", com_translation=com_translation, on_progress=on_progress, overview=overview
+    )
     sellion_clipped = harmonize(
         sellion_reg.mesh,
         target="cranium",
@@ -590,6 +781,8 @@ def register_and_clip_cranial(
         sphere_radius=sphere_radius,
         on_progress=on_progress,
     )
+    if overview is not None:
+        sellion_reg = register(overview, landmarks, target="cranium", com_translation=com_translation)
 
     if alt_frontal_landmark is None:
         return CranialClipResult(
@@ -626,6 +819,10 @@ def register_and_clip_cranial(
         sphere_radius=sphere_radius,
         on_progress=on_progress,
     )
+    if overview is not None:
+        alt_reg.mesh = register(overview, alt_landmarks, target="cranium", com_translation=False).mesh
+        if com_z is not None:
+            alt_reg.mesh.vertices = alt_reg.mesh.vertices - z_offset
 
     return CranialClipResult(
         sellion_registered_mesh=sellion_reg.mesh,
@@ -889,7 +1086,10 @@ def analyze_cranial(
     """
     if repair:
         _report(on_progress, "repair", f"repairing mesh ({repair_method})")
-        mesh = repair_mesh(mesh, method=repair_method)
+        if clip_mode == "manual":
+            mesh = _repair(mesh, repair_method)
+        else:
+            mesh = _repair(mesh, repair_method, landmarks, "cranium", alt_frontal_landmark)
 
     clip_result = register_and_clip_cranial(
         mesh,

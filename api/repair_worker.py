@@ -35,17 +35,22 @@ def _repair_arrays(
     alt_frontal: np.ndarray | None,
     repair_method: str,
     clip_mode: str | None,
-) -> tuple[np.ndarray, np.ndarray]:
+    target: str | None,
+) -> tuple[np.ndarray, np.ndarray, dict | None]:
     # bare arrays both ways: rough_bounding_clip and repair_mesh both start
     # from vertices/faces alone (texture never survives a repair), and
     # arrays are far cheaper to send between processes than a Trimesh.
     from craniumpy_core import pipeline
 
     mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
-    if clip_mode != "manual":
+    if clip_mode not in ("manual", "cropped"):
         mesh = pipeline.rough_bounding_clip(mesh, landmarks, alt_frontal_landmark=alt_frontal)
-    repaired = pipeline.repair_mesh(mesh, method=repair_method)
-    return np.asarray(repaired.vertices), np.asarray(repaired.faces)
+    if clip_mode == "manual" or target is None:
+        repaired = pipeline._repair(mesh, repair_method)
+        return np.asarray(repaired.vertices), np.asarray(repaired.faces), None
+    repaired = pipeline._repair(mesh, repair_method, landmarks, target, alt_frontal)
+    quality = pipeline.scan_quality(mesh, repaired, pipeline.clip_region(landmarks, target, alt_frontal))
+    return np.asarray(repaired.vertices), np.asarray(repaired.faces), vars(quality)
 
 
 def _ready() -> bool:
@@ -95,10 +100,14 @@ def repair(
     alt_frontal: np.ndarray | None,
     repair_method: str,
     clip_mode: str | None,
+    target: str | None = None,
 ) -> trimesh.Trimesh:
     """the rough landmark crop plus repair (see api/routers/mesh.py's
     _build_repair), run in the worker process. blocks the calling thread
-    until it's done, but without holding the GIL while it waits."""
+    until it's done, but without holding the GIL while it waits.
+    clip_mode "cropped": mesh is a region_crop already, repair it as it is.
+    target: which side of its cutting plane every hole gets filled on (see
+    pipeline._repair), None for by size alone."""
     args = (
         np.asarray(mesh.vertices, dtype=np.float64),
         np.asarray(mesh.faces, dtype=np.int64),
@@ -106,6 +115,7 @@ def repair(
         None if alt_frontal is None else np.asarray(alt_frontal, dtype=np.float64),
         repair_method,
         clip_mode,
+        target,
     )
     pool = _get_pool()
     if pool is not None:
@@ -119,9 +129,14 @@ def repair(
             _discard_pool()
         if future is not None:
             try:
-                vertices, faces = future.result()
-                return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+                return _as_mesh(*future.result())
             except (BrokenProcessPool, OSError, pickle.PicklingError):
                 _discard_pool()
-    vertices, faces = _repair_arrays(*args)
-    return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+    return _as_mesh(*_repair_arrays(*args))
+
+
+def _as_mesh(vertices: np.ndarray, faces: np.ndarray, quality: dict | None) -> trimesh.Trimesh:
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+    # see pipeline.ScanQuality - None for a manual clip
+    mesh.metadata["scan_quality"] = quality
+    return mesh

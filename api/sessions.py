@@ -24,6 +24,8 @@ from typing import Any, Callable, Literal
 import numpy as np
 import trimesh
 
+from craniumpy_core import remesh
+
 JobStatus = Literal["idle", "running", "done", "error"]
 
 _executor = ThreadPoolExecutor(max_workers=2)
@@ -58,6 +60,7 @@ _TARGET_SCOPED_DEFAULTS: dict[str, Any] = {
     "nicp_result_mesh": None,
     "last_nicp_config": None,
     "hc_slice_height": None,
+    "scan_quality": None,
     "job_status": "idle",
     "job_error": None,
     "progress": {"stage": "idle", "detail": ""},
@@ -93,6 +96,18 @@ class Session:
     # repairs started ahead of time by /align (see prefetch_repair), by key
     _repair_pending: dict[tuple, Future] = field(default_factory=dict, repr=False)
     _repair_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # the light copy of `mesh` and the mesh it was made from, see view_mesh
+    _light: tuple[trimesh.Trimesh, trimesh.Trimesh] | None = field(default=None, repr=False)
+    _light_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    # "find protrusions": the scan exactly as uploaded once areas have been
+    # removed from `mesh` (None before that), what was found on it and for
+    # which landmarks, and what was removed (for the report). see
+    # use_mesh_without_protrusions.
+    uploaded_mesh: trimesh.Trimesh | None = None
+    protrusion_scan: Any | None = None
+    protrusion_landmarks: np.ndarray | None = None
+    protrusions_removed: list[dict[str, Any]] = field(default_factory=list)
 
     # set first by /align (raw mesh, no repair/CoM), then overwritten by
     # /clip with the repaired + (optionally) CoM-nudged version it actually
@@ -182,6 +197,9 @@ class Session:
     # sessions (extract_measurements finds its own slice height inline, as
     # it always has) or before /clip has run.
     hc_slice_height: float | None = None
+    # pipeline.ScanQuality of the repair /clip used, as a dict - None for a
+    # manual clip or without repair
+    scan_quality: dict | None = None
     # which target (cranium/face) the fields above currently describe - set
     # by /align and /clip's own _run closures, and by switch_active_target
     # below. None only before the first /align or /clip of a fresh session.
@@ -223,10 +241,65 @@ class Session:
         self.nicp_result_mesh = None
         self.last_nicp_config = None
         self.hc_slice_height = None
+        self.scan_quality = None
         self.result = None
 
     def report_progress(self, stage: str, detail: str = "", current: int | None = None, total: int | None = None) -> None:
         self.progress = {"stage": stage, "detail": detail, "current": current, "total": total}
+
+    @property
+    def is_large(self) -> bool:
+        return len(self.mesh.vertices) > remesh.LARGE_SCAN
+
+    @property
+    def view_mesh(self) -> trimesh.Trimesh:
+        """what the viewer shows and landmarks are picked on: the scan
+        itself, or a light copy of a very large one. the clip always cuts
+        from `mesh`."""
+        if not self.is_large:
+            return self.mesh
+        with self._light_lock:
+            if self._light is None or self._light[0] is not self.mesh:
+                self._light = (self.mesh, remesh.light_copy(self.mesh))
+            return self._light[1]
+
+    def on_the_scan(self, landmarks: np.ndarray) -> np.ndarray:
+        """landmarks picked on the light copy, moved to the nearest vertex of
+        the scan itself. unchanged when there is no light copy, or when a
+        point wasn't on the surface to begin with."""
+        if not self.is_large:
+            return landmarks
+        vertices = np.asarray(self.mesh.vertices)
+        moved = np.array(landmarks, dtype=np.float64)
+        for i, point in enumerate(moved):
+            distance = ((vertices - point) ** 2).sum(axis=1)
+            nearest = distance.argmin()
+            if distance[nearest] < 1.0:
+                moved[i] = vertices[nearest]
+        return moved
+
+    @property
+    def scan_as_uploaded(self) -> trimesh.Trimesh:
+        return self.mesh if self.uploaded_mesh is None else self.uploaded_mesh
+
+    def use_mesh_without_protrusions(self, mesh: trimesh.Trimesh | None, removed: list[dict[str, Any]]) -> None:
+        """swaps the working mesh for one with protrusions removed, or puts
+        the uploaded one back (mesh=None). anything built from the previous
+        mesh - repairs, both targets' scenes - is dropped, /align has to run
+        again."""
+        if self.uploaded_mesh is None:
+            self.uploaded_mesh = self.mesh
+        self.mesh = self.uploaded_mesh if mesh is None else mesh
+        if mesh is None:
+            self.uploaded_mesh = None
+        self.protrusions_removed = removed
+        with self._repair_lock:
+            self.repair_cache.clear()
+            for pending in self._repair_pending.values():
+                pending.cancel()
+            self._repair_pending.clear()
+        self.target_snapshots.clear()
+        self.clear_clip_result()
 
     def snapshot_target(self, target: str) -> None:
         """freezes every _TARGET_SCOPED_DEFAULTS field's current value under
@@ -264,9 +337,10 @@ class Session:
     def cached_repair(self, key: tuple, build: Callable[[], trimesh.Trimesh]) -> trimesh.Trimesh:
         """the repaired mesh for `key` - from the cache, from a background
         prefetch (waiting for it to finish), or built here with `build`.
-        keeps the two most recent keys - enough for going back and forth
+        keeps the most recent keys - enough for going back and forth
         between targets or toggling the 4th landmark, without holding a
-        full-resolution mesh per landmark adjustment."""
+        full-resolution mesh per landmark adjustment. a very large scan
+        takes two per clip: the cropped region and its light copy."""
         with self._repair_lock:
             mesh = self.repair_cache.pop(key, None)
             pending = self._repair_pending.pop(key, None)
@@ -284,7 +358,7 @@ class Session:
             mesh = build()
         with self._repair_lock:
             self.repair_cache[key] = mesh
-            while len(self.repair_cache) > 2:
+            while len(self.repair_cache) > (4 if self.is_large else 2):
                 self.repair_cache.pop(next(iter(self.repair_cache)))
         return mesh
 

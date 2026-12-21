@@ -773,3 +773,15 @@ def test_analyze_end_to_end_real_mesh():
     assert 100 < m.depth_mm < 250
     assert 100 < m.breadth_mm < 250
     assert 40 < m.circumference_cm < 70
+
+
+def test_rough_bounding_clip_keeps_an_adult_chin():
+    """the bottom of the crop scales with the head: an adult chin is further
+    below the landmark plane than a fixed 100 mm."""
+    reference = np.asarray(REFERENCE_TRIANGLE, dtype=np.float64)
+    landmarks = reference * 159.0 / np.linalg.norm(reference[1] - reference[2])
+    chin = np.array([0.0, -140.0, landmarks[0][2] - 40.0])
+    mesh = trimesh.creation.icosphere(subdivisions=1, radius=4.0)
+    mesh.apply_translation(chin)
+    assert len(rough_bounding_clip(mesh, landmarks).vertices) == len(mesh.vertices)
+    assert len(rough_bounding_clip(mesh, landmarks, bottom_margin=100.0).vertices) == 0

@@ -18,12 +18,12 @@ from fastapi.responses import Response
 from trimesh.resolvers import ZipResolver
 
 from api import repair_worker
-from craniumpy_core import autolandmarks, clipping, cohort, pipeline
+from craniumpy_core import autolandmarks, clipping, cohort, pipeline, protrusions
 from craniumpy_core.asymmetry import calculate_asymmetry
 from craniumpy_core.craniometrics import frontal_bossing, hc_slice_polygon
-from craniumpy_core.io import load_mesh, mesh_to_glb, strip_uninteresting_vertex_colors
+from craniumpy_core.io import load_mesh, mesh_to_glb, read_plain_obj, strip_uninteresting_vertex_colors
 from craniumpy_core.metopic import analyze_forehead
-from craniumpy_core.registration.rigid import FACE_REFERENCE_TRIANGLE, REFERENCE_TRIANGLE
+from craniumpy_core.registration.rigid import FACE_REFERENCE_TRIANGLE, REFERENCE_TRIANGLE, RigidTransform
 from craniumpy_core.template_registry import SHIPPED_TEMPLATES, load_shipped_template
 from api.results_bundle import (
     build_analysis_bundle,
@@ -35,6 +35,7 @@ from api.results_bundle import (
     write_results_to_folder,
 )
 from api.schemas import (
+    AddProtrusionRequest,
     AlignRequest,
     AnalyzeRequest,
     AsymmetryResponse,
@@ -51,11 +52,16 @@ from api.schemas import (
     NicpConfig,
     OpenFromPathsRequest,
     Point2D,
+    ProtrusionArea,
+    ProtrusionsResponse,
     RegisteredTransformResponse,
+    RemoveProtrusionsRequest,
+    RemoveProtrusionsResponse,
     ResultsResponse,
     RunRequest,
     SaveRequest,
     SaveResultsResponse,
+    ScanQualityResponse,
     StatusResponse,
     SwitchTargetRequest,
     SwitchTargetResponse,
@@ -65,6 +71,8 @@ from api.schemas import (
 from api.sessions import Session, store
 
 MESH_EXTENSIONS = {"ply", "obj", "stl"}
+# from here on a .obj gets the quick reader (see io.read_plain_obj)
+LARGE_OBJ_BYTES = 20_000_000
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 templates_router = APIRouter(prefix="/api/templates", tags=["templates"])
@@ -96,12 +104,17 @@ def _pure_align(
     return pipeline.register(mesh, landmarks, target=target, com_translation=False, on_progress=on_progress)
 
 
-def _repair_key(repair_method: str, clip_mode: str | None, landmarks: np.ndarray, alt_frontal: np.ndarray | None) -> tuple:
-    """what a repaired mesh depends on - see Session.repair_cache. no
-    target: the rough crop repair runs on doesn't depend on it."""
+def _repair_key(
+    repair_method: str, clip_mode: str | None, landmarks: np.ndarray, alt_frontal: np.ndarray | None, target: str
+) -> tuple:
+    """what a repaired mesh depends on - see Session.repair_cache. the
+    target too: every hole on the kept side of its cutting plane is filled,
+    so the same hole can be filled for one target and left open for the
+    other."""
     return (
         repair_method,
         clip_mode,
+        None if clip_mode == "manual" else target,
         tuple(np.asarray(landmarks).flatten().tolist()),
         tuple(np.asarray(alt_frontal).tolist()) if alt_frontal is not None else None,
     )
@@ -113,12 +126,40 @@ def _build_repair(
     alt_frontal: np.ndarray | None,
     repair_method: str,
     clip_mode: str | None,
+    target: str,
 ) -> trimesh.Trimesh:
     """the rough landmark-based crop (skipped for a manual clip, whose plane
     has nothing to do with the landmarks) followed by the repair itself -
     shared by /clip and the background prefetch /align starts. runs in a
     worker process, see api/repair_worker.py for why."""
-    return repair_worker.repair(mesh, landmarks, alt_frontal, repair_method, clip_mode)
+    return repair_worker.repair(mesh, landmarks, alt_frontal, repair_method, clip_mode, target)
+
+
+def _large_scan_repairs(
+    session: Session,
+    landmarks: np.ndarray,
+    alt_frontal: np.ndarray | None,
+    target: str,
+    repair_method: str,
+    sphere_center_offset=None,
+    sphere_radius: float | None = None,
+) -> dict[str, tuple]:
+    """the two repairs a clip of a very large scan needs, as (key, build):
+    the region that is kept, cut from the scan itself, and the whole head
+    from the light copy (see pipeline.region_crop)."""
+    offset = None if sphere_center_offset is None else tuple(sphere_center_offset)
+    alt = alt_frontal if target == "cranium" else None
+    base = _repair_key(repair_method, None, landmarks, alt, target)
+    mesh = session.mesh
+
+    def region() -> trimesh.Trimesh:
+        crop = pipeline.region_crop(mesh, landmarks, target, alt, sphere_center_offset, sphere_radius)
+        return repair_worker.repair(crop, landmarks, alt, repair_method, "cropped", target)
+
+    return {
+        "overview": (("overview", *base), lambda: _build_repair(session.view_mesh, landmarks, alt, repair_method, None, target)),
+        "region": (("region", offset, sphere_radius, *base), region),
+    }
 
 
 def _resolve_nicp_config(nicp: NicpConfig | None) -> pipeline.NicpTemplateConfig | None:
@@ -187,6 +228,10 @@ def _load_mesh_from_upload(primary_name: str, contents_by_name: dict[str, bytes]
     suffix = Path(primary_name).suffix.lstrip(".").lower()
     auxiliary = {name: data for name, data in contents_by_name.items() if name != primary_name}
     resolver = ZipResolver(archive=auxiliary) if auxiliary else None
+    if suffix == "obj" and len(contents_by_name[primary_name]) > LARGE_OBJ_BYTES:
+        mesh = read_plain_obj(contents_by_name[primary_name], resolver)
+        if mesh is not None:
+            return strip_uninteresting_vertex_colors(mesh)
     try:
         mesh = trimesh.load(
             io.BytesIO(contents_by_name[primary_name]),
@@ -289,6 +334,7 @@ async def upload_mesh(files: list[UploadFile]) -> UploadResponse:
     return UploadResponse(
         session_id=session.id, vertex_count=len(mesh.vertices), face_count=len(mesh.faces),
         registered_frame=cohort.registered_frame(mesh),
+        shown_vertex_count=len(session.view_mesh.vertices) if session.is_large else None,
     )
 
 
@@ -309,6 +355,7 @@ def open_mesh_from_paths(request: OpenFromPathsRequest) -> UploadResponse:
     return UploadResponse(
         session_id=session.id, vertex_count=len(mesh.vertices), face_count=len(mesh.faces),
         registered_frame=cohort.registered_frame(mesh),
+        shown_vertex_count=len(session.view_mesh.vertices) if session.is_large else None,
     )
 
 
@@ -337,7 +384,7 @@ def auto_landmarks(session_id: str) -> AutoLandmarksResponse:
     can still be dragged, and nothing is aligned until "align"."""
     session = _get_session(session_id)
     try:
-        found = autolandmarks.detect_landmarks(session.mesh)
+        found = autolandmarks.detect_landmarks(session.view_mesh)
     except Exception as exc:  # a scan with no recognisable head
         raise HTTPException(status_code=422, detail=f"automated landmarking failed: {exc}")
 
@@ -375,29 +422,39 @@ def start_align(session_id: str, request: AlignRequest) -> StatusResponse:
         p = request.alt_frontal_landmark
         alt_frontal = np.array([p.x, p.y, p.z])
 
+    landmarks = session.on_the_scan(landmarks)
+    if alt_frontal is not None:
+        alt_frontal = session.on_the_scan(alt_frontal[None])[0]
+
     def _run() -> None:
         session.clear_clip_result()
 
         sellion_reg = pipeline.register(
-            session.mesh, landmarks, target=request.target, com_translation=False, on_progress=session.report_progress
+            session.view_mesh, landmarks, target=request.target, com_translation=False, on_progress=session.report_progress
         )
         session.sellion_registered_mesh = sellion_reg.mesh
         session.sellion_registered_landmarks = sellion_reg.landmarks
 
         if request.target == "cranium" and alt_frontal is not None:
-            alt_reg = _pure_align(session.mesh, landmarks, alt_frontal, request.target, session.report_progress)
+            alt_reg = _pure_align(session.view_mesh, landmarks, alt_frontal, request.target, session.report_progress)
             session.registered_mesh = alt_reg.mesh
             session.registered_landmarks = alt_reg.landmarks
             session.registered_transform = alt_reg.transform
         else:
             session.registered_mesh = sellion_reg.mesh
             session.registered_landmarks = sellion_reg.landmarks
-            session.registered_transform = sellion_reg.transform
+            transform = sellion_reg.transform
+            if sellion_reg.sellion_offset is not None:
+                # the face is also moved to have the sellion at the origin
+                transform = RigidTransform(transform.rotation, transform.translation - sellion_reg.sellion_offset)
+            session.registered_transform = transform
 
         # kept separately from registered_mesh, which /clip below is about
         # to overwrite with a repaired + CoM-nudged version - this is what
         # gets saved as _rg.ply, so it has to survive that overwrite.
         session.aligned_mesh = session.registered_mesh
+        if session.is_large:
+            session.aligned_mesh = _pure_align(session.mesh, landmarks, alt_frontal, request.target).mesh
         # same meaning /clip's own used_alt_frontal already has ("did the
         # currently active registered state use an alt frontal landmark") -
         # set here too so a /save/meshes called right after /align (before
@@ -416,10 +473,14 @@ def start_align(session_id: str, request: AlignRequest) -> StatusResponse:
         # by these picks - get it going while the user checks the preview.
         # same defaults the frontend's /clip always sends (see ClipRequest).
         prefetch_alt = alt_frontal if request.target == "cranium" else None
-        session.prefetch_repair(
-            _repair_key("pymeshfix", None, landmarks, prefetch_alt),
-            lambda: _build_repair(session.mesh, landmarks, prefetch_alt, "pymeshfix", None),
-        )
+        if session.is_large:
+            for key, build in _large_scan_repairs(session, landmarks, alt_frontal, request.target, "pymeshfix").values():
+                session.prefetch_repair(key, build)
+        else:
+            session.prefetch_repair(
+                _repair_key("pymeshfix", None, landmarks, prefetch_alt, request.target),
+                lambda: _build_repair(session.mesh, landmarks, prefetch_alt, "pymeshfix", None, request.target),
+            )
         session.report_progress("done", "")
         return None
 
@@ -429,6 +490,89 @@ def start_align(session_id: str, request: AlignRequest) -> StatusResponse:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return StatusResponse(status="running", progress=None)
+
+
+def _protrusion_area(session: Session, area: protrusions.ProtrusionArea) -> ProtrusionArea:
+    mesh = session.scan_as_uploaded
+    inside = np.zeros(len(mesh.vertices), bool)
+    inside[area.vertices] = True
+    faces = np.asarray(mesh.faces)
+    corners = np.asarray(mesh.vertices)[faces[inside[faces].any(axis=1)]].reshape(-1, 3)
+    return ProtrusionArea(
+        id=area.id, kind=area.kind, area_cm2=round(area.area_cm2, 2), height_mm=round(area.height_mm, 1),
+        location=area.location,
+        triangles=session.registered_transform.apply(corners).round(2).ravel().tolist(),
+    )
+
+
+def _require_no_job(session: Session) -> None:
+    if session.job_status == "running":
+        raise HTTPException(status_code=409, detail="a job is already running for this session")
+
+
+@router.post("/{session_id}/protrusions", response_model=ProtrusionsResponse)
+def find_protrusions(session_id: str) -> ProtrusionsResponse:
+    """what sticks out of the cranial vault (cap tips, folds, hair), for the
+    user to check before any of it is removed - see
+    craniumpy_core.protrusions. always looks at the scan as uploaded."""
+    session = _get_session(session_id)
+    _require_no_job(session)
+    if session.source_landmarks is None or session.registered_transform is None:
+        raise HTTPException(status_code=409, detail="no registration yet -- run /align first")
+    if session.protrusion_scan is None or not np.array_equal(session.protrusion_landmarks, session.source_landmarks):
+        landmarks = session.source_landmarks
+        try:
+            scan = protrusions.find_protrusions(session.scan_as_uploaded, landmarks)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        session.protrusion_scan, session.protrusion_landmarks = scan, landmarks
+    scan = session.protrusion_scan
+    return ProtrusionsResponse(
+        areas=[_protrusion_area(session, a) for a in scan.areas],
+        missing_percent=round(scan.missing * 100, 1) if scan.missing > protrusions.MAX_MISSING else None,
+    )
+
+
+@router.post("/{session_id}/protrusions/add", response_model=ProtrusionArea)
+def add_protrusion(session_id: str, request: AddProtrusionRequest) -> ProtrusionArea:
+    """an area the search missed, pointed out by the user."""
+    session = _get_session(session_id)
+    if session.protrusion_scan is None or session.registered_transform is None:
+        raise HTTPException(status_code=409, detail="no protrusions searched yet")
+    p = request.point
+    point = session.registered_transform.inverse_apply(np.array([[p.x, p.y, p.z]]))[0]
+    try:
+        area = protrusions.add_area(session.protrusion_scan, point, request.radius)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _protrusion_area(session, area)
+
+
+@router.post("/{session_id}/protrusions/remove", response_model=RemoveProtrusionsResponse)
+def remove_protrusions(session_id: str, request: RemoveProtrusionsRequest) -> RemoveProtrusionsResponse:
+    """pulls the chosen areas back onto the head, or puts the uploaded scan
+    back when none are given. the caller has to /align again after this."""
+    session = _get_session(session_id)
+    _require_no_job(session)
+    if not request.ids:
+        if session.uploaded_mesh is not None:
+            session.use_mesh_without_protrusions(None, [])
+        return RemoveProtrusionsResponse(removed=0)
+    scan = session.protrusion_scan
+    if scan is None:
+        raise HTTPException(status_code=409, detail="no protrusions searched yet")
+    chosen = [a for a in scan.areas if a.id in set(request.ids)]
+    if len(chosen) != len(set(request.ids)):
+        raise HTTPException(status_code=400, detail="unknown protrusion id")
+    mesh = protrusions.remove_protrusions(session.scan_as_uploaded, scan, request.ids)
+    session.use_mesh_without_protrusions(
+        mesh,
+        [
+            {"kind": a.kind, "location": a.location, "area_cm2": round(a.area_cm2, 2), "height_mm": round(a.height_mm, 1)}
+            for a in chosen
+        ],
+    )
+    return RemoveProtrusionsResponse(removed=len(chosen))
 
 
 @router.get("/{session_id}/registered-transform", response_model=RegisteredTransformResponse)
@@ -494,6 +638,10 @@ def start_clip(session_id: str, request: ClipRequest) -> StatusResponse:
         p = request.alt_frontal_landmark
         alt_frontal = np.array([p.x, p.y, p.z])
 
+    landmarks = session.on_the_scan(landmarks)
+    if alt_frontal is not None:
+        alt_frontal = session.on_the_scan(alt_frontal[None])[0]
+
     clip_cfg = request.clipping
     manual_normal = list(clip_cfg.manual_plane_normal) if clip_cfg.manual_plane_normal else None
     manual_origin = list(clip_cfg.manual_plane_origin) if clip_cfg.manual_plane_origin else None
@@ -515,14 +663,34 @@ def start_clip(session_id: str, request: ClipRequest) -> StatusResponse:
         session.source_landmarks = landmarks
         session.source_alt_frontal_landmark = alt_frontal
 
-        if request.repair:
-            key = _repair_key(request.repair_method, clip_cfg.mode, landmarks, alt_frontal)
+        # a very large scan: only the region that is kept, at full
+        # resolution, with a light copy of the whole head next to it for
+        # everything that needs more than that region
+        overview = None
+        if session.is_large and clip_cfg.mode != "manual":
+            sphere = (request.sphere_center_offset, request.sphere_radius)
+            if request.repair:
+                session.report_progress("repair", f"repairing mesh ({request.repair_method})")
+                builds = _large_scan_repairs(
+                    session, landmarks, alt_frontal, request.target, request.repair_method, *sphere
+                )
+                overview = session.cached_repair(*builds["overview"])
+                repaired = session.cached_repair(*builds["region"])
+            else:
+                overview = session.view_mesh
+                repaired = pipeline.region_crop(session.mesh, landmarks, request.target, alt_frontal, *sphere)
+        elif request.repair:
+            key = _repair_key(request.repair_method, clip_cfg.mode, landmarks, alt_frontal, request.target)
             session.report_progress("repair", f"repairing mesh ({request.repair_method})")
             repaired = session.cached_repair(
-                key, lambda: _build_repair(session.mesh, landmarks, alt_frontal, request.repair_method, clip_cfg.mode)
+                key,
+                lambda: _build_repair(
+                    session.mesh, landmarks, alt_frontal, request.repair_method, clip_cfg.mode, request.target
+                ),
             )
         else:
             repaired = session.mesh
+        session.scan_quality = repaired.metadata.get("scan_quality") if request.repair else None
 
         if request.target == "cranium":
             # sellion (mandatory, above) always drives the actual
@@ -541,6 +709,7 @@ def start_clip(session_id: str, request: ClipRequest) -> StatusResponse:
                 sphere_center_offset=request.sphere_center_offset,
                 sphere_radius=request.sphere_radius,
                 on_progress=session.report_progress,
+                overview=overview,
             )
             session.sellion_registered_mesh = clip_result.sellion_registered_mesh
             session.sellion_registered_landmarks = clip_result.sellion_registered_landmarks
@@ -558,10 +727,16 @@ def start_clip(session_id: str, request: ClipRequest) -> StatusResponse:
                 target=request.target,
                 com_translation=request.com_translation,
                 on_progress=session.report_progress,
+                overview=overview,
             )
+            whole = reg
+            if overview is not None:
+                whole = pipeline.register(
+                    overview, landmarks, target=request.target, com_translation=request.com_translation
+                )
             session.sellion_registered_mesh = None
             session.sellion_registered_landmarks = None
-            session.registered_mesh = reg.mesh
+            session.registered_mesh = whole.mesh
             session.registered_landmarks = reg.landmarks
             session.used_alt_frontal = False
             # the same HC-slice-height search a cranial run would do,
@@ -569,7 +744,7 @@ def start_clip(session_id: str, request: ClipRequest) -> StatusResponse:
             # pipeline.hc_slice_height_facial_frame and Session.hc_slice_height.
             # cheap (no repair/clip/second registration), so it always runs
             # for a facial target rather than being a separate opt-in step.
-            session.hc_slice_height = pipeline.hc_slice_height_facial_frame(reg)
+            session.hc_slice_height = pipeline.hc_slice_height_facial_frame(whole)
 
             clipped = pipeline.harmonize(
                 reg.mesh,
@@ -989,6 +1164,7 @@ def get_results(session_id: str) -> ResultsResponse:
         metopic=metopic,
         frontal_bossing=frontal_bossing,
         used_alt_frontal=r["used_alt_frontal"],
+        scan_quality=ScanQualityResponse(**session.scan_quality) if session.scan_quality else None,
     )
 
 
@@ -1046,7 +1222,7 @@ def freeze_nicp_result(session_id: str) -> UploadResponse:
 def export_mesh(session_id: str, stage: str):
     session = _get_session(session_id)
     if stage == "original":
-        mesh = session.mesh
+        mesh = session.view_mesh
     elif stage == "registered":
         if session.registered_mesh is None:
             raise HTTPException(status_code=409, detail="no registered mesh yet -- run /align first")
@@ -1077,6 +1253,7 @@ def _config_with_nicp(config: dict, session: Session) -> dict:
     not part of the /align or /clip request those dumps come from."""
     config = dict(config)
     config["nicp"] = session.last_nicp_config.model_dump() if session.last_nicp_config is not None else None
+    config["protrusions_removed"] = session.protrusions_removed
     return config
 
 
@@ -1275,9 +1452,14 @@ def _resolve_meshes_save_config(session: Session, com_translation: bool | None =
     and the two add to one folder rather than ending up as siblings. a
     caller that doesn't say falls back to True, the default this app's
     frontend state and ClipRequest itself both already start on."""
+    removed = session.protrusions_removed
     if session.last_clip_config is not None:
-        return session.last_clip_config.target, session.last_clip_config.model_dump()
+        return session.last_clip_config.target, session.last_clip_config.model_dump() | {
+            "protrusions_removed": removed,
+            "scan_quality": session.scan_quality,
+        }
     return session.active_target, {
+        "protrusions_removed": removed,
         "alt_frontal_landmark": session.used_alt_frontal,
         "com_translation": True if com_translation is None else com_translation,
     }

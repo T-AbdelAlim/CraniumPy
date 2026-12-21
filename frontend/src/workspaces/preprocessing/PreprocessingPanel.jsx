@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import { LANDMARK_LABELS, LANDMARK_DESCRIPTIONS, activeLandmarkNames } from "../../lib/landmarks.js";
 import SaveFolderControl from "../../components/SaveFolderControl.jsx";
 import InfoTooltip from "../../components/InfoTooltip.jsx";
+import ProtrusionReview from "./ProtrusionReview.jsx";
 
 // deliberately just a plain metric-name list, not the full explainer prose
 // (frontend/src/lib/measurementExplainers.js's own longer text) - a hover
@@ -46,6 +47,7 @@ export default function PreprocessingPanel({
   onAutoLandmarks,
   autoLandmarking,
   autoLandmarkFlags,
+  protrusionReview,
   sphereAdjust,
   onSphereAdjustChange,
   onConfirmSphere,
@@ -209,6 +211,10 @@ export default function PreprocessingPanel({
         </button>
       )}
       <p className="status-line">{alignStatus}</p>
+
+      {alignSucceeded && !pipelineRan && (
+        <ProtrusionReview {...protrusionReview} disabled={pipelineBusy || landmarksChangedSinceAlign} />
+      )}
 
       {sphereAdjustAvailable && (
         <>

@@ -13,6 +13,7 @@ import { addNodesOverlay, removeNodesOverlay, resyncNodesGeometry } from "../thr
 import { addSpreadBandRibbon, removeSpreadBandRibbon } from "../three/spreadBandOverlay.js";
 import { addCorrespondenceMarkers, removeCorrespondenceMarkers } from "../three/correspondenceMarkers.js";
 import { addFacialMeasurementLines, removeFacialMeasurementLines } from "../three/facialMeasurementOverlay.js";
+import { addProtrusions, removeProtrusions, styleProtrusions } from "../three/protrusionOverlay.js";
 import { addClipPreview, removeClipPreview, setClipPreviewSphere } from "../three/clipPreviewOverlay.js";
 
 // landmarks are drawn twice the size of the measurement markers - they're
@@ -60,6 +61,9 @@ const Viewer = forwardRef(function Viewer({ wireframe, textureEnabled, landmarks
   // back out without the handler needing to be re-attached (it's installed
   // once, see the big effect below).
   const onSelectClipTargetRef = useRef(null);
+  // the areas found by "find protrusions", and what a click on one does
+  const protrusionsRef = useRef(null);
+  const onToggleProtrusionRef = useRef(null);
   // where the pointer went down, so a click that ended an orbit drag isn't
   // mistaken for a click ON something.
   const pointerDownRef = useRef(null);
@@ -217,11 +221,23 @@ const Viewer = forwardRef(function Viewer({ wireframe, textureEnabled, landmarks
         // plain click still orbits - but it also selects a clip region when
         // it lands on one of the preview's selector discs and the pointer
         // didn't travel (i.e. this was a click, not the end of an orbit).
-        const discs = clipPreviewRef.current?.discs;
-        if (!discs?.length || !onSelectClipTargetRef.current) return;
+        // same for switching a found protrusion on or off.
         const down = pointerDownRef.current;
         if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) return;
         const ndc = pointerToNdc(event, canvas);
+        const areas = protrusionsRef.current?.meshes;
+        if (areas?.length && meshStateRef.current.object) {
+          raycasterRef.current.setFromCamera(ndc, sceneBag.camera);
+          const area = raycasterRef.current.intersectObjects(areas, false)[0];
+          const head = raycasterRef.current.intersectObject(meshStateRef.current.object, true)[0];
+          // not through the head, onto one at the back
+          if (area && (!head || area.distance < head.distance + 1)) {
+            onToggleProtrusionRef.current?.(area.object.userData.protrusionId);
+          }
+          return;
+        }
+        const discs = clipPreviewRef.current?.discs;
+        if (!discs?.length || !onSelectClipTargetRef.current) return;
         raycasterRef.current.setFromCamera(ndc, sceneBag.camera);
         const hit = raycasterRef.current.intersectObjects(discs, false)[0];
         const target = hit?.object?.userData?.clipSelectTarget;
@@ -311,8 +327,10 @@ const Viewer = forwardRef(function Viewer({ wireframe, textureEnabled, landmarks
         removeCorrespondenceMarkers(sceneBagRef.current, correspondenceMarkersRef.current);
         removeFacialMeasurementLines(sceneBagRef.current, facialMeasurementLinesRef.current);
         removeClipPreview(sceneBagRef.current, clipPreviewRef.current);
+        removeProtrusions(sceneBagRef.current, protrusionsRef.current);
       }
       clipPreviewRef.current = null;
+      protrusionsRef.current = null;
       templateOverlayRef.current = null;
       measurementsOverlayRef.current = null;
       metopicOverlayRef.current = null;
@@ -477,6 +495,18 @@ const Viewer = forwardRef(function Viewer({ wireframe, textureEnabled, landmarks
       onSelectClipTargetRef.current = null;
       if (sceneBag) removeClipPreview(sceneBag, clipPreviewRef.current);
       clipPreviewRef.current = null;
+    },
+    // areas: null takes them off again. redrawn as a whole whenever the
+    // list changes, only recoloured when the selection does.
+    showProtrusions(areas, onToggle) {
+      const sceneBag = sceneBagRef.current;
+      if (!sceneBag) return;
+      removeProtrusions(sceneBag, protrusionsRef.current);
+      onToggleProtrusionRef.current = onToggle ?? null;
+      protrusionsRef.current = areas ? addProtrusions(sceneBag, areas) : null;
+    },
+    styleProtrusions(selectedIds, highlightedId) {
+      styleProtrusions(protrusionsRef.current, selectedIds, highlightedId);
     },
     // HC-slice ring + BPD/OFD spans, live on the currently-shown (cranial)
     // result mesh - the Analysis workspace's cranial visualization. dims

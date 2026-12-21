@@ -12,6 +12,7 @@ export async function uploadSession(files) {
     vertexCount: data.vertex_count,
     faceCount: data.face_count,
     registeredFrame: data.registered_frame ?? null,
+    shownVertexCount: data.shown_vertex_count ?? null,
   };
 }
 
@@ -33,6 +34,7 @@ export async function openFromPaths(paths) {
     vertexCount: data.vertex_count,
     faceCount: data.face_count,
     registeredFrame: data.registered_frame ?? null,
+    shownVertexCount: data.shown_vertex_count ?? null,
   };
 }
 
@@ -85,6 +87,42 @@ export async function uploadCustomTemplate(file) {
 export async function detectLandmarks(sessionId) {
   const response = await fetch(`/api/sessions/${sessionId}/auto-landmarks`, { method: "POST" });
   if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
+// what sticks out of the cranial vault of the aligned scan, for the user to
+// check. {areas: [{id, kind, area_cm2, height_mm, location, triangles}],
+// missing_percent}, triangles in the frame of the mesh on screen.
+export async function findProtrusions(sessionId) {
+  return postProtrusions(sessionId, "");
+}
+
+export async function addProtrusion(sessionId, point, radius) {
+  return postProtrusions(sessionId, "/add", { point, radius });
+}
+
+// no ids puts the scan back as it was uploaded. either way the mesh has to
+// be aligned again afterwards.
+export async function removeProtrusions(sessionId, ids) {
+  return postProtrusions(sessionId, "/remove", { ids });
+}
+
+async function postProtrusions(sessionId, path, body) {
+  const response = await fetch(`/api/sessions/${sessionId}/protrusions${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    let detail;
+    try {
+      detail = JSON.parse(text).detail;
+    } catch {
+      detail = null;
+    }
+    throw new Error(typeof detail === "string" ? detail : text);
+  }
   return response.json();
 }
 

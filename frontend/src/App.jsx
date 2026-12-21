@@ -35,6 +35,9 @@ import {
   analysisBundleUrl,
   switchTarget,
   detectLandmarks,
+  findProtrusions,
+  addProtrusion,
+  removeProtrusions,
 } from "./api/sessions.js";
 import { LANDMARK_NAMES, ALT_FRONTAL_NAME, LANDMARK_COLORS, nextUnpickedLandmark } from "./lib/landmarks.js";
 import { heatmapMaxAbs } from "./three/measurementsLayer.js";
@@ -489,6 +492,20 @@ function App() {
   // points worth checking by hand (cleared per point once it's dragged)
   const [autoLandmarks, setAutoLandmarks] = useState(null);
   const [autoLandmarking, setAutoLandmarking] = useState(false);
+  // "find protrusions": {areas, selected: [ids], missingPercent} while the
+  // found areas are being checked on the aligned mesh, null otherwise.
+  // nothing is removed until the user says so.
+  const [protrusionReview, setProtrusionReview] = useState(null);
+  const [protrusionsRemoved, setProtrusionsRemoved] = useState(0);
+  const [protrusionBusy, setProtrusionBusy] = useState(false);
+  const [protrusionStatus, setProtrusionStatus] = useState("");
+  const [protrusionHighlight, setProtrusionHighlight] = useState(null);
+  const [protrusionRadius, setProtrusionRadius] = useState(5);
+  // ctrl-click marks an area only while this is on, see "manual area selection"
+  const [protrusionManual, setProtrusionManual] = useState(false);
+  // bumped whenever the review is closed or replaced, so a slow search
+  // can't open one over a newer state
+  const protrusionRequestRef = useRef(0);
   // one captureTargetSnapshot() object per target that's been switched away
   // from this session (see below), reapplied by handleTargetChange when
   // switching back - so returning to a target already processed shows
@@ -889,6 +906,8 @@ function App() {
   function resetPreprocessingState() {
     setLandmarks({});
     setAutoLandmarks(null);
+    closeProtrusionReview();
+    setProtrusionsRemoved(0);
     setTargetSnapshots({});
     setAlignSucceeded(false);
     setAdjustingInAlignedFrame(false);
@@ -971,12 +990,91 @@ function App() {
   // any mesh drops the preview (see Viewer.jsx's displayMesh) - a target
   // switch, a quiet re-align, or a fresh Viewer after coming back from
   // another workspace all land here and get it redrawn.
-  const clipPreviewWanted = appMode === "patients" && sessionId != null && alignSucceeded && !pipelineRan && !runningPipeline;
+  const clipPreviewWanted = appMode === "patients" && sessionId != null && alignSucceeded && !pipelineRan && !runningPipeline && !protrusionReview;
   useEffect(() => {
     if (clipPreviewWanted) refreshClipPreview(target);
     else hideClipPreview();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clipPreviewWanted, target, meshRevision]);
+
+  function closeProtrusionReview() {
+    protrusionRequestRef.current += 1;
+    setProtrusionReview(null);
+    setProtrusionBusy(false);
+    setProtrusionStatus("");
+    setProtrusionHighlight(null);
+    setProtrusionManual(false);
+  }
+
+  function handleToggleProtrusion(id) {
+    setProtrusionReview((prev) =>
+      prev && {
+        ...prev,
+        selected: prev.selected.includes(id) ? prev.selected.filter((s) => s !== id) : [...prev.selected, id],
+      },
+    );
+  }
+
+  // meshRevision for the same reason as the clip preview: loading a mesh
+  // takes the overlay down with it.
+  const protrusionAreas = protrusionReview?.areas ?? null;
+  const protrusionSelection = protrusionReview?.selected;
+  useEffect(() => {
+    viewerRef.current?.showProtrusions(protrusionAreas, handleToggleProtrusion);
+  }, [protrusionAreas, meshRevision, appMode]);
+  useEffect(() => {
+    if (protrusionSelection) viewerRef.current?.styleProtrusions(protrusionSelection, protrusionHighlight);
+  }, [protrusionSelection, protrusionHighlight, protrusionAreas, meshRevision, appMode]);
+
+  async function handleFindProtrusions() {
+    const request = ++protrusionRequestRef.current;
+    setProtrusionBusy(true);
+    setProtrusionStatus("");
+    try {
+      const { areas, missing_percent: missingPercent } = await findProtrusions(sessionId);
+      if (request !== protrusionRequestRef.current) return;
+      // wide bulges can be real skull shape, so those are for the user to tick
+      setProtrusionReview({ areas, missingPercent, selected: areas.filter((a) => a.kind === "sharp").map((a) => a.id) });
+    } catch (err) {
+      if (request === protrusionRequestRef.current) setProtrusionStatus(`search failed: ${err.message}`);
+    } finally {
+      if (request === protrusionRequestRef.current) setProtrusionBusy(false);
+    }
+  }
+
+  async function handleAddProtrusion(point) {
+    if (protrusionBusy || !protrusionManual) return;
+    const request = ++protrusionRequestRef.current;
+    setProtrusionBusy(true);
+    setProtrusionStatus("adding area...");
+    try {
+      const area = await addProtrusion(sessionId, point, protrusionRadius);
+      if (request !== protrusionRequestRef.current) return;
+      setProtrusionReview((prev) => prev && { ...prev, areas: [...prev.areas, area], selected: [...prev.selected, area.id] });
+      setProtrusionStatus("");
+    } catch (err) {
+      if (request === protrusionRequestRef.current) setProtrusionStatus(`couldn't add an area there: ${err.message}`);
+    } finally {
+      if (request === protrusionRequestRef.current) setProtrusionBusy(false);
+    }
+  }
+
+  // ids empty = undo. the scan itself changes, so both targets start again
+  // from the align step (same picks, no clicking needed).
+  async function handleRemoveProtrusions(ids) {
+    setProtrusionBusy(true);
+    setProtrusionStatus(ids.length ? "removing..." : "putting the scan back...");
+    try {
+      await removeProtrusions(sessionId, ids);
+      setTargetSnapshots({});
+      setProtrusionsRemoved(ids.length);
+      closeProtrusionReview();
+      await handleAlign();
+    } catch (err) {
+      setProtrusionBusy(false);
+      setProtrusionStatus(`failed: ${err.message}`);
+    }
+  }
 
   // desktop-only: opens the native folder dialog and remembers the choice
   // for both "save meshes" and "export analysis" - null (the default)
@@ -1323,6 +1421,7 @@ function App() {
   // picks themselves never flip back to "not yet aligned" over this.
   async function handleTargetChange(newTarget) {
     if (newTarget === target) return;
+    closeProtrusionReview();
     // the two targets' trim spheres are arrived at differently (a fixed
     // 175mm against a multiple of this patient's inter-tragus distance), so
     // carrying an adjustment across would mean something else on arrival.
@@ -1500,6 +1599,14 @@ function App() {
   }
 
   async function handleReset() {
+    if (protrusionsRemoved > 0) {
+      try {
+        await removeProtrusions(sessionId, []);
+      } catch (err) {
+        setAlignStatus(`couldn't reset: ${err.message}`);
+        return;
+      }
+    }
     resetPreprocessingState();
     if (viewerRef.current) {
       await viewerRef.current.displayMesh(meshUrl(sessionId, "original"), { selectionHasTexture });
@@ -1540,6 +1647,7 @@ function App() {
   // closure synchronously), sending the wrong target to the backend.
   async function handleAlign(targetOverride) {
     const alignTarget = targetOverride ?? target;
+    closeProtrusionReview();
     setAligning(true);
     setAlignStatus("Preparing...");
     try {
@@ -1597,6 +1705,7 @@ function App() {
   }
 
   async function handleRunPipeline() {
+    closeProtrusionReview();
     // the clip is being committed - the preview has done its job (and stays
     // hidden from here on through clipPreviewWanted)
     hideClipPreview();
@@ -2232,6 +2341,22 @@ function App() {
             onAutoLandmarks={handleAutoLandmarks}
             autoLandmarking={autoLandmarking}
             autoLandmarkFlags={autoLandmarks?.flags ?? {}}
+            protrusionReview={{
+              review: protrusionReview,
+              removedCount: protrusionsRemoved,
+              busy: protrusionBusy,
+              status: protrusionStatus,
+              addRadius: protrusionRadius,
+              manual: protrusionManual,
+              onManualChange: setProtrusionManual,
+              onFind: handleFindProtrusions,
+              onToggle: handleToggleProtrusion,
+              onHighlight: setProtrusionHighlight,
+              onAddRadiusChange: setProtrusionRadius,
+              onRemove: () => handleRemoveProtrusions(protrusionReview.selected),
+              onClose: closeProtrusionReview,
+              onUndo: () => handleRemoveProtrusions([]),
+            }}
             sphereAdjust={sphereAdjust}
             onSphereAdjustChange={handleSphereAdjustChange}
             onConfirmSphere={() => setSphereConfirmed(true)}
@@ -2338,8 +2463,8 @@ function App() {
             textureEnabled={textureEnabled}
             landmarks={displayLandmarks}
             landmarkColors={LANDMARK_COLORS}
-            onPick={pickingAllowed ? handlePick : undefined}
-            onDrag={pickingAllowed ? handleDrag : undefined}
+            onPick={!pickingAllowed ? undefined : protrusionReview ? handleAddProtrusion : handlePick}
+            onDrag={pickingAllowed && !protrusionReview ? handleDrag : undefined}
             onFilesDropped={handleFilesDroppedGate}
           />
           {sessionId == null && !dropStatus && <p className="hint overlay">Upload a mesh to begin.</p>}
@@ -2351,6 +2476,18 @@ function App() {
               <span>+{heatmapMaxAbs(analysisResults.asymmetry.heatmap).toFixed(1)} mm</span>
               <div className="scalar-bar-gradient" />
               <span>-{heatmapMaxAbs(analysisResults.asymmetry.heatmap).toFixed(1)} mm</span>
+            </div>
+          )}
+          {protrusionReview?.areas.length > 0 && (
+            <div className="viewer-legend">
+              <div className="viewer-legend-row">
+                <span className="viewer-legend-swatch" style={{ background: "#d1453d" }} />
+                will be removed
+              </div>
+              <div className="viewer-legend-row">
+                <span className="viewer-legend-swatch" style={{ background: "#e3c35a" }} />
+                found, kept
+              </div>
             </div>
           )}
           {fittingTemplate && (

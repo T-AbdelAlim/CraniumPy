@@ -30,10 +30,11 @@ resample_mesh has two methods too:
 from __future__ import annotations
 
 import threading
-from typing import Literal
+from typing import Callable, Literal
 
 import numpy as np
 import trimesh
+from scipy.spatial import cKDTree
 
 RepairMethod = Literal["pymeshfix", "trimesh"]
 ResampleMethod = Literal["quadric", "voronoi"]
@@ -82,6 +83,134 @@ def repair_mesh(mesh: trimesh.Trimesh, method: RepairMethod = "pymeshfix") -> tr
         return mesh
 
     raise ValueError(f"unknown repair method {method!r}")
+
+
+# longest opening repair_scan closes, measured along its edge (mm). the gaps
+# behind the ears are up to about this size, an open neck or back of the head
+# is a lot longer
+MAX_HOLE_PERIMETER = 300.0
+
+
+def repair_scan(
+    mesh: trimesh.Trimesh,
+    max_hole: float = MAX_HOLE_PERIMETER,
+    inside: Callable[[np.ndarray], np.ndarray] | None = None,
+) -> trimesh.Trimesh:
+    """repair_mesh for a scan that is going to be clipped: same cleanup, but
+    holes longer than max_hole mm around stay open, unless most of their
+    edge lies inside the part the clip keeps. inside: True for the points
+    in that part (see pipeline.clip_region), None to go by size alone.
+
+    a hole in the vault is filled whatever its size - every measurement is
+    taken there, and filling it with the rest of the head around it is the
+    best guess there is. an open neck or back of the head is mostly outside
+    of it, and isn't closed with a surface nobody scanned: filling a neck
+    opening that runs up the back puts a sheet right through the head
+    circumference. not meshing those openings is also most of the speedup.
+
+    folded or crossing triangles are cut out and filled like any other small
+    hole - left in, a double layer at the wrong height adds centimeters to
+    the head circumference. looking for them only after the first fill does
+    cost an extra pass, but before it they aren't all found. meshfix has its
+    own step for that, but it closes every opening that is left as soon as
+    it finds something to remove."""
+    mesh = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=False)
+    mesh.merge_vertices()
+    vertices, faces = _fill_holes(*_without_slivers(mesh.vertices, mesh.faces), max_hole, inside)
+    vertices, faces, crossing = _crossing_faces(*_without_slivers(vertices, faces))
+    if len(crossing):
+        # with the faces around them, so the edge of the hole is a clean one
+        near = np.zeros(len(vertices), dtype=bool)
+        near[faces[crossing]] = True
+        vertices, faces = _fill_holes(vertices, faces[~near[faces].any(axis=1)], max_hole, inside)
+    return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
+
+def _without_slivers(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    vertices, faces = np.asarray(vertices, dtype=np.float64), np.asarray(faces)
+    a, b, c = vertices[faces[:, 0]], vertices[faces[:, 1]], vertices[faces[:, 2]]
+    return vertices, faces[np.linalg.norm(np.cross(b - a, c - a), axis=1) > 1e-10]
+
+
+def _meshfix_load(vertices: np.ndarray, faces: np.ndarray):
+    from pymeshfix import _meshfix
+
+    fix = _meshfix.PyTMesh()
+    fix.set_quiet(True)
+    fix.load_array(vertices, faces.astype(np.int32))
+    return fix
+
+
+def hole_edges(vertices: np.ndarray, faces: np.ndarray) -> list[np.ndarray]:
+    """every hole as its boundary edges, (n, 2), in the direction of the
+    face they belong to."""
+    directed = faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+    open_edges = directed[trimesh.grouping.group_rows(np.sort(directed, axis=1), require_count=1)]
+    if len(open_edges) == 0:
+        return []
+    groups = trimesh.graph.connected_components(open_edges, min_len=1)
+    label = np.full(len(vertices), -1)
+    for g, members in enumerate(groups):
+        label[members] = g
+    which = label[open_edges[:, 0]]
+    return [open_edges[which == g] for g in range(len(groups))]
+
+
+def _fill_holes(
+    vertices: np.ndarray, faces: np.ndarray, max_hole: float, inside: Callable[[np.ndarray], np.ndarray] | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    fix = _meshfix_load(vertices, faces)
+    fix.remove_smallest_components()
+    vertices, faces = fix.return_arrays()
+
+    holes = hole_edges(vertices, faces)
+    if not holes:
+        return vertices, faces
+    lengths = [np.linalg.norm(vertices[h[:, 0]] - vertices[h[:, 1]], axis=1).sum() for h in holes]
+    if inside is None:
+        # meshfix counts edges, not mm (and takes 0 as "every hole")
+        edge = sum(lengths) / sum(len(h) for h in holes)
+        fix.fill_small_boundaries(max(int(max_hole / edge), 3), True)
+        return fix.return_arrays()
+
+    within = inside(vertices)
+    stay_open = [h for h, length in zip(holes, lengths) if length > max_hole and within[h].mean() <= 0.5]
+    if not stay_open:
+        fix.fill_small_boundaries(len(vertices), True)
+        return fix.return_arrays()
+
+    # meshfix fills by size only. the openings that have to stay open get a
+    # lid for as long as it runs: a fan from a point in their middle, which
+    # meshfix sees as surface and leaves alone, taken off again afterwards.
+    lids, points = [], []
+    for k, h in enumerate(stay_open):
+        middle = len(vertices) + k
+        points.append(vertices[np.unique(h)].mean(axis=0))
+        lids.append(np.c_[h[:, 1], h[:, 0], np.full(len(h), middle)])
+    covered = np.vstack([vertices, points])
+    fix = _meshfix_load(covered, np.vstack([faces, *lids]))
+    fix.fill_small_boundaries(len(covered), True)
+    vertices, faces = fix.return_arrays()
+    # meshfix renumbers, but leaves the points it was given where they were
+    lid = np.zeros(len(vertices), dtype=bool)
+    lid[cKDTree(vertices).query(np.array(points))[1]] = True
+    faces = faces[~lid[faces].any(axis=1)]
+    used, index = np.unique(faces, return_inverse=True)
+    return vertices[used], index.reshape(-1, 3)
+
+
+def _crossing_faces(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """the mesh (meshfix reorders it) and the indices of its faces that cross
+    another one. pymeshfix 0.18 hands back an (n, 3) array with only the
+    first n values filled in, and those are face indices of a freshly loaded
+    mesh, whatever its docstring says."""
+    fix = _meshfix_load(vertices, faces)
+    found = np.asarray(fix.select_intersecting_triangles())
+    vertices, faces = fix.return_arrays()
+    found = found.ravel()[: len(found)]
+    if len(found) and (found.min() < 0 or found.max() >= len(faces)):
+        found = found[:0]
+    return vertices, faces, found
 
 
 def keep_largest_component(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
@@ -395,6 +524,48 @@ def clean_boundary(
             faces = np.array(kept.faces, dtype=np.int64)
             groups = None
     return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
+
+# above LARGE_SCAN vertices the viewer and the landmarking work on a copy of
+# about LIGHT_COPY vertices, see light_copy
+LARGE_SCAN = 250_000
+LIGHT_COPY = 150_000
+
+
+def light_copy(mesh: trimesh.Trimesh, n_vertices: int = LIGHT_COPY) -> trimesh.Trimesh:
+    """a decimated stand-in for a very large scan, to look at and to pick
+    landmarks on - never what gets clipped, measured or saved. sits in the
+    same place as the original, and carries its texture or vertex colors as
+    one color per vertex."""
+    import fast_simplification
+
+    points, index = np.unique(np.asarray(mesh.vertices), axis=0, return_inverse=True)
+    faces = index.reshape(-1)[np.asarray(mesh.faces)]
+    if len(faces) <= n_vertices * 2:
+        return mesh
+    # around the middle: float32 is all the decimation works in
+    middle = points.mean(axis=0)
+    with _decimation_lock:
+        vertices, faces = fast_simplification.simplify(
+            (points - middle).astype(np.float32), faces.astype(np.int64), target_count=n_vertices * 2
+        )
+    light = trimesh.Trimesh(vertices=vertices.astype(np.float64) + middle, faces=faces, process=False)
+    colors = _vertex_colors(mesh)
+    if colors is not None:
+        nearest = cKDTree(np.asarray(mesh.vertices)).query(light.vertices, workers=-1)[1]
+        light.visual = trimesh.visual.ColorVisuals(mesh=light, vertex_colors=colors[nearest])
+    return light
+
+
+def _vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
+    if mesh.visual.kind == "vertex":
+        return np.asarray(mesh.visual.vertex_colors)
+    if mesh.visual.kind == "texture" and mesh.visual.uv is not None:
+        image = getattr(mesh.visual.material, "image", None) or getattr(mesh.visual.material, "baseColorTexture", None)
+        # trimesh puts a tiny blank image in when the real one wasn't there
+        if image is not None and min(image.size) > 2:
+            return np.asarray(trimesh.visual.color.uv_to_color(mesh.visual.uv, image))
+    return None
 
 
 def resample_mesh(mesh: trimesh.Trimesh, n_vertices: int, method: ResampleMethod = "quadric") -> trimesh.Trimesh:

@@ -62,6 +62,12 @@ function metopicChartData(metopic) {
 // (see craniumpy_core.asymmetry's module docstring) - when both are
 // present, analysisViewMode/onSetAnalysisViewMode (owned by App.jsx, since
 // it also drives which viewer overlay is showing) pick between them.
+const SCAN_QUALITY_EXPLAINER =
+  "How much of the measured part (the clipped cranium or face) was really scanned: 100 means nothing had to be " +
+  "filled in by repair. Holes in the measured part are always filled. An opening that crosses the cutting plane " +
+  "and lies mostly outside it (an open neck running up the back of the head, say) is left open, which can make " +
+  "the volume come out too low.";
+
 export default function AnalysisPanel({
   pipelineRan,
   analysisResults,
@@ -93,7 +99,7 @@ export default function AnalysisPanel({
   }
   if (!analysisResults) return null;
 
-  const { craniometrics, asymmetry, metopic, frontal_bossing: frontalBossing } = analysisResults;
+  const { craniometrics, asymmetry, metopic, frontal_bossing: frontalBossing, scan_quality: scanQuality } = analysisResults;
   // two different pairings can each need a toggle: cranial's own
   // craniometrics+asymmetry, or facial's metopic+asymmetry - craniometrics
   // and metopic are mutually exclusive (cranial-only/facial-only
@@ -326,6 +332,19 @@ export default function AnalysisPanel({
             zeroLine
           />
         </>
+      )}
+
+      {scanQuality && (
+        <p className="hint scan-quality">
+          scan quality {scanQuality.score}/100
+          <InfoTooltip text={SCAN_QUALITY_EXPLAINER} />
+          {scanQuality.open_at_cut && (
+            <span className="scan-quality-warning">
+              {" "}
+              · open across the cut{craniometrics ? ", volume may be too low" : ""}
+            </span>
+          )}
+        </p>
       )}
 
       <div className="toggle-row">

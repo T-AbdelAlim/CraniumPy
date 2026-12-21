@@ -744,7 +744,7 @@ _METOPIC_ROW_KEYS = (
 # (a patient_id like "0042" must keep its leading zero, not become 42).
 _NUMERIC_ROW_KEYS = (
     "depth_mm", "breadth_mm", "cephalic_index", "circumference_cm", "mesh_volume_cc",
-    "cranial_asymmetry_index", "mean_asymmetry_index", "frontal_bossing_angle_deg",
+    "cranial_asymmetry_index", "mean_asymmetry_index", "frontal_bossing_angle_deg", "scan_quality",
 ) + tuple(f"metopic_{key}" for key in _METOPIC_ROW_KEYS)
 
 
@@ -815,6 +815,7 @@ def _metrics_row(
     without it, a cohort spreadsheet has no way to locate the meshes behind
     its own rows at all."""
     nicp = config.get("nicp")
+    quality = config.get("scan_quality")
     row = {
         "file_name": metadata.get("file_name", ""),
         "file_path": metadata.get("file_path", ""),
@@ -848,10 +849,22 @@ def _metrics_row(
         "cranial_asymmetry_index": _fmt(asymmetry.mean_asymmetry_index if asymmetry and target == "cranium" else None),
         "mean_asymmetry_index": _fmt(asymmetry.mean_asymmetry_index if asymmetry and target == "face" else None),
         "frontal_bossing_angle_deg": _fmt(frontal_bossing.angle_deg if frontal_bossing else None),
+        # see pipeline.ScanQuality
+        "scan_quality": str(quality["score"]) if quality else "",
+        "scan_open_at_cut": ("yes" if quality["open_at_cut"] else "no") if quality else "",
     }
     for key in _METOPIC_ROW_KEYS:
         row[f"metopic_{key}"] = _fmt(getattr(metopic, key) if metopic else None)
     return row
+
+
+def _quality_text(row: dict[str, str]) -> str:
+    if not row.get("scan_quality"):
+        return ""
+    text = f"{row['scan_quality']}/100 of the measured surface scanned, the rest filled in"
+    if row.get("scan_open_at_cut") == "yes":
+        text += ". The scan is open across the cutting plane, so the volume may be too low"
+    return text
 
 
 def freeze_header(ws, cell: str = "A2") -> None:
@@ -1480,6 +1493,7 @@ def _report_pdf(
             ("Date of intervention", metadata.get("date_of_intervention", "")),
             ("Age at intervention (months)", metadata.get("age_intervention_months", "")),
             ("Notes", metadata.get("free_variable", "")),
+            ("Scan quality", _quality_text(row)),
         ]
         y = 0.80
         for label, value in info_lines:
@@ -1786,6 +1800,9 @@ def _build_landmarks_json(
         "com_translation": bool(config.get("com_translation", False)) if com_translation is None else com_translation,
         "picked": picked,
         "registered": registered,
+        # areas pulled back onto the head before registration ("find
+        # protrusions") - _rg.ply differs from the raw scan there
+        "protrusions_removed": config.get("protrusions_removed", []),
     }
     return json.dumps(payload, indent=2).encode("utf-8")
 
