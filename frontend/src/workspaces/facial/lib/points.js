@@ -65,7 +65,7 @@ function hslToHex(h, s, l) {
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
-// hex string ("#4ade80") -> the numeric form three.js materials expect.
+// hex string ("#009e73") -> the numeric form three.js materials expect.
 export function colorToThreeHex(hex) {
   return parseInt(hex.replace("#", ""), 16);
 }

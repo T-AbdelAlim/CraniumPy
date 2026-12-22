@@ -6,4 +6,4 @@ pipeline steps. Both the web API (api/) and the desktop app (desktop/)
 call into this package; neither owns any algorithm logic.
 """
 
-__version__ = "2.4.0"  # the app version: window title, header, reports (pyproject.toml and frontend/package.json match)
+__version__ = "2.5.0"  # the app version: window title, header, reports (pyproject.toml and frontend/package.json match)

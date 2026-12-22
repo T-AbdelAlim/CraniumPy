@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="resources/CraniumPy_logo.png" alt="CraniumPy logo" width="220">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="resources/logo/craniumpy_lockup_dark.svg">
+    <img src="resources/logo/craniumpy_lockup_light.svg" alt="CraniumPy" width="420">
+  </picture>
 </p>
 
 # CraniumPy

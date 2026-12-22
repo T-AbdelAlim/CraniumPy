@@ -7,6 +7,7 @@ import { slotLabel } from "../lib/meshRef.js";
 import { exportFolderName } from "../lib/exportNaming.js";
 import { saveTrendsExport } from "../../../api/longitudinal.js";
 import { isDesktopApp, pickFolderNative } from "../../../lib/desktop.js";
+import { canUseLocalFolder, joinShown, pickExportFolder, shownPath } from "../../../lib/localFolder.js";
 
 const metricColumnLabel = (m) => (m.unit ? `${m.label} (${m.unit})` : m.label);
 
@@ -44,6 +45,15 @@ export default function TrendsTab({ slots, selectedMetricIds, onSelectedMetricId
   }
 
   async function handleChooseFolder() {
+    if (!isDesktopApp()) {
+      try {
+        const picked = await pickExportFolder();
+        if (picked) onExportDestDirChange(picked.path);
+      } catch (err) {
+        setExportStatus(`Couldn't open the folder: ${err.message}`);
+      }
+      return;
+    }
     const folder = await pickFolderNative((msg) => setExportStatus(`Couldn't open the folder picker: ${msg}`));
     if (folder) onExportDestDirChange(folder);
   }
@@ -54,7 +64,7 @@ export default function TrendsTab({ slots, selectedMetricIds, onSelectedMetricId
     try {
       const payload = series.map((s) => ({ label: s.label, unit: s.unit, color: s.color, values: s.points.map((p) => p.y) }));
       const { saved_to: savedTo } = await saveTrendsExport(xLabels, payload, exportDestDir, folderName);
-      setExportStatus(`Saved to ${savedTo}`);
+      setExportStatus(`Saved to ${shownPath(savedTo)}`);
     } catch (err) {
       setExportStatus(`export failed: ${err.message}`);
     } finally {
@@ -88,10 +98,10 @@ export default function TrendsTab({ slots, selectedMetricIds, onSelectedMetricId
 
       <TrendsChart series={series} xLabels={xLabels} />
 
-      {isDesktopApp() && (
+      {(isDesktopApp() || canUseLocalFolder()) && (
         <>
           <p className="hint">
-            export to: {exportDestDir ? `${exportDestDir}\\${folderName}` : "no folder chosen yet"}
+            export to: {exportDestDir ? joinShown(exportDestDir, folderName) : "no folder chosen yet"}
           </p>
           <div className="trends-toolbar">
             <button type="button" className="button-subtle" onClick={handleChooseFolder}>

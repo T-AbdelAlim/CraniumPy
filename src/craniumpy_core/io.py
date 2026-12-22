@@ -49,50 +49,85 @@ def load_mesh(path: str | Path) -> trimesh.Trimesh:
     return strip_uninteresting_vertex_colors(mesh)
 
 
+def _numbers(lines: list[bytes], dtype) -> np.ndarray | None:
+    """the numbers on these lines, one row per line - None if they don't
+    all have the same count or something isn't a number"""
+    try:
+        values = np.array(b" ".join(lines).replace(b"/", b" ").split(), dtype=dtype)
+    except ValueError:
+        return None
+    if len(values) % len(lines):
+        return None
+    return values.reshape(len(lines), -1)
+
+
+def _obj_parts(data: bytes, chunk: int = 1 << 23):
+    """the vertices, texture coordinates and face corners of an .obj as
+    arrays, read a few MB at a time so a scan of millions of lines never
+    turns into millions of python objects at once. None if a line doesn't
+    fit the plain triangle layout read_plain_obj handles."""
+    parts = {b"v ": [], b"vt": [], b"f ": []}
+    materials, library, slashes, doubles = set(), None, set(), set()
+    start = 0
+    while start < len(data):
+        end = data.find(b"\n", min(start + chunk, len(data)))
+        end = len(data) if end < 0 else end + 1
+        lines = data[start:end].split(b"\n")
+        start = end
+        v = [line[2:] for line in lines if line[:2] == b"v "]
+        vt = [line[3:] for line in lines if line[:2] == b"vt"]
+        f = [line[2:] for line in lines if line[:2] == b"f "]
+        # every corner written the same way: "1", "1/2", "1/2/3" or "1//3"
+        if any(len(line.split()) != 3 for line in f):
+            return None
+        slashes.update(line.count(b"/") for line in f)
+        doubles.update(line.count(b"//") for line in f)
+        for kind, part, dtype in ((b"v ", v, np.float64), (b"vt", vt, np.float64), (b"f ", f, np.int64)):
+            if part:
+                values = _numbers(part, dtype)
+                if values is None:
+                    return None
+                parts[kind].append(values)
+        for line in lines:
+            kind = line[:2]
+            if kind == b"us":
+                materials.add(line.strip())
+            elif kind == b"mt" and library is None:
+                library = line[6:].decode("utf-8", "replace").strip()
+        if len(slashes) > 1 or len(doubles) > 1 or doubles - {0, 3} or len(materials) > 1:
+            return None
+    try:
+        points, uv, index = (np.concatenate(parts[k]) if parts[k] else None for k in (b"v ", b"vt", b"f "))
+    except ValueError:
+        return None
+    without_uv = 3 in doubles
+    return points, uv, index, without_uv, library
+
+
 def read_plain_obj(data: bytes, resolver=None) -> trimesh.Trimesh | None:
     """a .obj of nothing but triangles with at most one material - what
     scanners export - read about 20 times faster than trimesh does it, which
     is over a minute on a scan of a million vertices. None for anything out
     of the ordinary (quads, several materials, relative indices), that's for
     trimesh to work out."""
-    v, vt, f = [], [], []
-    materials = set()
-    library = None
-    for line in data.split(b"\n"):
-        kind = line[:2]
-        if kind == b"v ":
-            v.append(line[2:])
-        elif kind == b"f ":
-            f.append(line[2:])
-        elif kind == b"vt":
-            vt.append(line[3:])
-        elif kind == b"us":
-            materials.add(line.strip())
-        elif kind == b"mt" and library is None:
-            library = line[6:].decode("utf-8", "replace").strip()
-    if not v or not f or len(materials) > 1:
+    found = _obj_parts(data)
+    if found is None:
         return None
-
-    try:
-        points = np.array(b" ".join(v).split(), dtype=np.float64).reshape(len(v), -1)
-        # every corner written the same way: "1", "1/2", "1/2/3" or "1//3"
-        if {len(line.split()) for line in f} != {3}:
-            return None
-        text = b" ".join(f)
-        slashes = {line.count(b"/") for line in f}
-        without_uv = b"//" in text
-        if len(slashes) != 1 or (without_uv and text.count(b"//") != 3 * len(f)):
-            return None
-        index = np.array(text.replace(b"/", b" ").split(), dtype=np.int64).reshape(len(f), 3, -1)
-        if index.min() < 1 or index[:, :, 0].max() > len(points):
-            return None
-        corners = index[:, :, 0] - 1
-        uv_index = index[:, :, 1] - 1 if index.shape[2] > 1 and not without_uv else None
-        uv = np.array(b" ".join(vt).split(), dtype=np.float64).reshape(len(vt), -1)[:, :2] if uv_index is not None else None
-        if uv is not None and uv_index.max() >= len(uv):
-            return None
-    except ValueError:
+    points, uv, index, without_uv, library = found
+    if points is None or index is None:
         return None
+    index = index.reshape(len(index), 3, -1)
+    if index.min() < 1 or index[:, :, 0].max() > len(points):
+        return None
+    corners = index[:, :, 0] - 1
+    uv_index = index[:, :, 1] - 1 if index.shape[2] > 1 and not without_uv else None
+    del index
+    if uv_index is not None:
+        if uv is None or uv_index.max() >= len(uv):
+            return None
+        uv = uv[:, :2]
+    else:
+        uv = None
     if points.shape[1] not in (3, 6):
         return None
 

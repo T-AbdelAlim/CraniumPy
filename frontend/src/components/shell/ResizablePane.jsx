@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
 
 const COLLAPSED_WIDTH = 36;
 
@@ -44,8 +45,8 @@ export default function ResizablePane({ side, defaultWidth, minWidth = 180, maxW
     event.currentTarget.releasePointerCapture(event.pointerId);
   }
 
-  const collapseIcon = side === "left" ? "‹" : "›";
-  const expandIcon = side === "left" ? "›" : "‹";
+  const CollapseIcon = side === "left" ? PanelLeftClose : PanelRightClose;
+  const ExpandIcon = side === "left" ? PanelLeftOpen : PanelRightOpen;
 
   return (
     <div className={`shell-pane shell-pane-${side}${collapsed ? " collapsed" : ""}`} style={{ width: collapsed ? COLLAPSED_WIDTH : width }}>
@@ -55,7 +56,7 @@ export default function ResizablePane({ side, defaultWidth, minWidth = 180, maxW
         onClick={() => setCollapsed((c) => !c)}
         title={collapsed ? "Expand" : "Collapse"}
       >
-        {collapsed ? expandIcon : collapseIcon}
+        {collapsed ? <ExpandIcon size={16} strokeWidth={1.75} /> : <CollapseIcon size={16} strokeWidth={1.75} />}
       </button>
       {!collapsed && <div className="shell-pane-content">{children}</div>}
       {!collapsed && (

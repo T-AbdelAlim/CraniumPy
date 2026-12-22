@@ -3,6 +3,7 @@ import Viewer from "../../components/Viewer.jsx";
 import MeasurementForm from "./MeasurementForm.jsx";
 import MeasurementLegend from "./MeasurementLegend.jsx";
 import { isDesktopApp, pickFileNative } from "../../lib/desktop.js";
+import { isBrowserVersion, pickLocalFile } from "../../lib/localFolder.js";
 
 // the definition phase: place points on the template (ctrl-click) and move
 // them (alt-drag) exactly like the Patients workspace's own landmark
@@ -50,7 +51,15 @@ export default function DefinePanel({
   }
 
   async function handleChooseCustomTemplate() {
-    if (!isDesktopApp()) return; // browser custom-template upload isn't wired yet - desktop-only for now, same scope as this app's other custom-template flows
+    if (!isDesktopApp()) {
+      try {
+        const picked = await pickLocalFile(".ply,.obj,.stl");
+        if (picked) onLoadCustomTemplate(picked.path, null);
+      } catch (err) {
+        onLoadCustomTemplate(null, `Couldn't read the file: ${err.message}`);
+      }
+      return;
+    }
     const paths = await pickFileNative(false, (msg) => onLoadCustomTemplate(null, msg));
     if (!paths || paths.length === 0) return;
     onLoadCustomTemplate(paths[0], null);
@@ -67,7 +76,7 @@ export default function DefinePanel({
             use default template
           </button>
         ) : (
-          isDesktopApp() && (
+          (isDesktopApp() || isBrowserVersion()) && (
             <button type="button" className="button-subtle" onClick={handleChooseCustomTemplate}>
               use custom template...
             </button>

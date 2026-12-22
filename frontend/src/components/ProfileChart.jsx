@@ -25,7 +25,7 @@ export default function ProfileChart({
   referenceY,
   referenceLabel,
   bands,
-  color = "var(--primary)",
+  color = "var(--data-single)",
   zeroLine = false,
   height = 90,
 }) {

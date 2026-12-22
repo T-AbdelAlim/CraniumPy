@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { triggerDownload } from "../../lib/download.js";
 import { saveVideo } from "../../api/longitudinal.js";
+import { joinShown } from "../../lib/localFolder.js";
 import { sweepTimes } from "./lib/frameExport.js";
 
 // seconds for one full A -> B sweep - the dropdown's own choices.
@@ -73,7 +74,7 @@ function extensionForMimeType(mimeType) {
 // would need a whole extra JS encoder dependency for a strictly worse
 // result.
 //
-// exportDestDir/videoFolderName (optional, desktop-only - see
+// exportDestDir/videoFolderName (optional, a picked export folder - see
 // MorphingTab.jsx's own folder-picker control) redirect the finished
 // recording to a real save-to-folder call (api/routers/longitudinal.py's
 // save_video) instead of the plain browser download below - the ONE step
@@ -203,7 +204,7 @@ export default function MorphControl({ onT, morphViewerRef, fullscreenRef, expor
         const { saved_to: savedTo, filename } = await saveVideo(
           blob, extension, exportDestDir, videoFolderName, overlaySuffix, onConflict,
         );
-        return `${savedTo}\\${filename}`;
+        return joinShown(savedTo, filename);
       } catch (err) {
         if (!err.exists) throw err;
         onConflict = await new Promise((resolve) => setConflict({ filename: err.filename, resolve }));

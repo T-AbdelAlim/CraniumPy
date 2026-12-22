@@ -1,4 +1,5 @@
 import { isDesktopApp, pickExcelFileNative } from "../../lib/desktop.js";
+import { canUseLocalFolder, pickLocalFile } from "../../lib/localFolder.js";
 
 // toolbar control for attaching a Facial Anthropometrics batch export (see
 // api/facial.js's downloadFacialBatchExport) to the currently-loaded
@@ -13,18 +14,28 @@ import { isDesktopApp, pickExcelFileNative } from "../../lib/desktop.js";
 // id-mapping file on disk (see api/results_bundle.py's _id_mapping_path),
 // which a browser-uploaded or the shipped demo cohort doesn't have.
 export default function CustomMeasurementsPanel({ cohortPath, attachedMeasurements, status, onPick, onDetach }) {
-  if (!isDesktopApp() || !cohortPath) {
+  if (!(isDesktopApp() || canUseLocalFolder()) || !cohortPath) {
     return (
       <div className="cohort-custom-measurements">
         <p className="hint">
-          Attaching custom Facial Anthropometrics measurements requires a cohort file loaded from disk (desktop
-          app only).
+          {canUseLocalFolder()
+            ? "Attaching custom Facial Anthropometrics measurements needs the cohort opened from its folder."
+            : "Attaching custom Facial Anthropometrics measurements needs a cohort opened from disk (the desktop app, or Chrome or Edge)."}
         </p>
       </div>
     );
   }
 
   async function handlePick() {
+    if (!isDesktopApp()) {
+      try {
+        const picked = await pickLocalFile(".xlsx");
+        if (picked) onPick(picked.path, null);
+      } catch (err) {
+        onPick(null, err.message);
+      }
+      return;
+    }
     const path = await pickExcelFileNative(false, (msg) => onPick(null, msg));
     if (path) onPick(path, null);
   }

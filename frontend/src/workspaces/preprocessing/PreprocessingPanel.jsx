@@ -198,10 +198,10 @@ export default function PreprocessingPanel({
         <button type="button" onClick={onAlign} disabled={alignDisabled}>
           align
         </button>
-        <button type="button" onClick={onAdjustPicks} disabled={adjustDisabled}>
+        <button type="button" className="button-subtle" onClick={onAdjustPicks} disabled={adjustDisabled}>
           adjust picks
         </button>
-        <button type="button" onClick={onReset} disabled={pipelineBusy}>
+        <button type="button" className="button-subtle" onClick={onReset} disabled={pipelineBusy}>
           reset
         </button>
       </div>

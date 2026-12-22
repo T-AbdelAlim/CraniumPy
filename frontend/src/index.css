@@ -1,51 +1,112 @@
 :root {
+  color-scheme: light;
+
+  /* Nordic Scientific: petrol and teal on quiet neutral surfaces. the data
+     colours (landmarks, heatmaps, measurement lines) are kept apart from
+     these, in lib/dataColors.js */
+  --brand: #173e43;
+  --brand-text: #f5f7f6;
+  --brand-accent: #a9c6c1;
+  --primary: #237c78;
+  --primary-hover: #1c6763;
+  --on-primary: #ffffff;
+  --accent: #a9c6c1;
+
+  --bg-app: #f5f7f6;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef3f1;
+  --bg-active: #e3eeec;
+  --border: #dfe6e4;
+  --border-strong: #c3d0cd;
+
+  --text-primary: #263439;
+  --text-secondary: #52656a;
+  --text-muted: #63767b;
+  --text-active: #173e43;
+
+  --success: #2f7d5b;
+  --warning: #8a6100;
+  --danger: #b3261e;
+  --info: #237c78;
+  --processing: #237c78;
+  --disabled: #c3d0cd;
+  --backdrop: rgba(23, 32, 37, 0.45);
+
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --radius: 6px;
+  --radius-small: 4px;
+
+  /* the workspace (tab strips, tables, charts) follows the theme; only the
+     3D viewport itself has a background of its own (--viewport-*) */
+  --viewer-bg: var(--bg-app);
+  --viewer-surface: var(--bg-surface);
+  --viewer-border: var(--border);
+  --viewer-text: var(--text-primary);
+  --viewer-text-secondary: var(--text-secondary);
+
+  /* match lib/dataColors.js */
+  --data-single: #0072b2;
+  --hc: #d55e00;
+  --bpd: #0072b2;
+  --ofd: #009e73;
+  --landmark-frontal: #009e73;
+  --landmark-left: #d55e00;
+  --landmark-right: #0072b2;
+  --landmark-secondary-frontal: #cc79a7;
+}
+
+:root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* dark shell, unified with the viewer's own dark tones below rather than
-     introducing a second dark palette - bg-app/bg-surface/border/text-* here
-     are the same values as --viewer-*, so there's no seam between the shell
-     chrome and the workspace. bg-subtle is the one genuinely new tone,
-     for a hover/active state the light palette didn't need a name for. */
-  --bg-app: #0a1233;
-  --bg-surface: #0f1a45;
-  --bg-subtle: #172457;
-  --border: #23316b;
+  --brand: #173e43;
+  --primary: #237c78;
+  --primary-hover: #2b8f8a;
+  --accent: #a9c6c1;
 
-  --text-primary: #f4f7fa;
-  --text-secondary: #b6c3e2;
-  --text-muted: #7684b0;
+  --bg-app: #151e22;
+  --bg-surface: #1a252a;
+  --bg-subtle: #212e34;
+  --bg-active: #1f3a3c;
+  --border: #2b3a40;
+  --border-strong: #3b4d53;
 
-  /* Erasmus MC: navy #0c2074, light blue #86d2ee, accent blue #1f8fc7 */
-  --primary: #1f8fc7;
-  --primary-hover: #1878a8;
-  --accent-teal: #86d2ee;
+  --text-primary: #e4ebe9;
+  --text-secondary: #a7b7b8;
+  --text-muted: #8a9c9f;
+  --text-active: #c7e2de;
 
-  --viewer-bg: #0a1233;
-  --viewer-surface: #0f1a45;
-  --viewer-border: #23316b;
-  --viewer-text: #f4f7fa;
-  --viewer-text-secondary: #b6c3e2;
+  --success: #5fb48c;
+  --warning: #e0b44c;
+  --danger: #e5776f;
+  --info: #a9c6c1;
+  --processing: #a9c6c1;
+  --disabled: #3b4d53;
+  --backdrop: rgba(5, 10, 12, 0.6);
 
-  --success: #3a9b7a;
-  --warning: #e3c35a;
-  --danger: #d1453d;
-  --info: #86d2ee;
-  --processing: #86d2ee;
-  --disabled: #7684b0;
+  --data-single: #56b4e9;
+}
 
-  --hc: #d1453d;
-  --bpd: #2563eb;
-  --ofd: #16a34a;
+/* the 3D viewport's own background, independent of the theme (see
+   lib/appearance.js) - and what sits on top of it: legends, scalar bars,
+   hints */
+:root,
+:root[data-viewport="light"] {
+  --viewport-bg: #e6ebe9;
+  --viewport-panel: rgba(255, 255, 255, 0.88);
+  --viewport-border: #cfd9d6;
+  --viewport-text: #263439;
+  --viewport-text-secondary: #52656a;
+  --viewport-template: #146c66;
+}
 
-  --template: #86d2ee;
-  --registration: #86d2ee;
-  --followup: #1f8fc7;
-  --landmark-frontal: #1a4922;
-  --landmark-left: #8b0002;
-  --landmark-right: #08457c;
-  --landmark-secondary-frontal: #2a4d80;
-  --moving-mesh: #1f8fc7;
-  --fixed-mesh: #86d2ee;
+:root[data-viewport="dark"] {
+  --viewport-bg: #1e2a30;
+  --viewport-panel: rgba(21, 30, 34, 0.88);
+  --viewport-border: #34454b;
+  --viewport-text: #e4ebe9;
+  --viewport-text-secondary: #a7b7b8;
+  --viewport-template: #146c66;
 }
 
 * {
@@ -60,9 +121,38 @@ body {
 
 body {
   margin: 0;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
   background: var(--bg-app);
   color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"] {
+  accent-color: var(--primary);
+}
+
+/* measurements, coordinates and identifiers line up digit for digit */
+.numeric,
+.measurements-table td,
+.landmark-value,
+.heatmap-scalar-bar,
+.cohort-ws-table td,
+.longitudinal-comparison-table td,
+.facial-legend-value,
+.longitudinal-morph-readout {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 #root {
@@ -73,8 +163,8 @@ body {
 
 .shell {
   display: grid;
-  grid-template-columns: auto 1fr auto;
-  grid-template-rows: 56px 1fr;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: 52px 1fr;
   grid-template-areas:
     "topbar topbar topbar"
     "nav workspace inspector";
@@ -86,19 +176,85 @@ body {
   display: flex;
   align-items: center;
   gap: 1rem;
-  padding: 0 1.25rem;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border);
+  padding: 0 0.75rem 0 1.1rem;
+  background: var(--brand);
+  color: var(--brand-text);
 }
 
 .shell-brand {
-  font-weight: 700;
-  font-size: 1rem;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-weight: 600;
+  font-size: 1.15rem;
+  letter-spacing: -0.01em;
+}
+
+.shell-brand-mark {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+/* the mark's two alternating contour colours (see BrandMark.jsx) */
+.brand-mark {
+  --mark-a: #173e43;
+  --mark-b: #4e928b;
+}
+
+[data-theme="dark"] .brand-mark,
+.shell-topbar .brand-mark {
+  --mark-a: #f5f7f6;
+  --mark-b: #b7d5d1;
+}
+
+.brand-mark-a {
+  stroke: var(--mark-a);
+}
+
+.brand-mark-b {
+  stroke: var(--mark-b);
+}
+
+.shell-brand-py {
+  color: var(--brand-accent);
 }
 
 .shell-context {
-  color: var(--text-secondary);
+  color: var(--brand-accent);
   font-size: 0.85rem;
+}
+
+.shell-topbar-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 0.25rem;
+}
+
+.icon-button {
+  width: auto;
+  margin: 0;
+  padding: 0.35rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font-weight: 400;
+}
+
+.icon-button:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.shell-topbar .icon-button {
+  color: var(--brand-accent);
+}
+
+.shell-topbar .icon-button:hover {
+  color: var(--brand-text);
 }
 
 .shell-nav {
@@ -125,11 +281,16 @@ body {
 }
 
 .shell-nav-item {
-  display: block;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
   width: 100%;
-  padding: 0.5rem 0.75rem;
-  border-radius: 6px;
+  margin-top: 0.15rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius);
   font-size: 0.9rem;
+  font-weight: 400;
   color: var(--text-secondary);
   background: none;
   border: none;
@@ -137,22 +298,39 @@ body {
   cursor: pointer;
 }
 
+.shell-nav-item svg {
+  flex-shrink: 0;
+}
+
 .shell-nav-item:hover {
   background: var(--bg-subtle);
+  color: var(--text-primary);
 }
 
 .shell-nav-item.active {
-  background: var(--bg-subtle);
-  color: var(--primary);
+  background: var(--bg-active);
+  color: var(--text-active);
   font-weight: 600;
+}
+
+.shell-nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.4rem;
+  bottom: 0.4rem;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--primary);
 }
 
 /* --- patient/visit metadata form (bottom of the nav pane) --- */
 
 .metadata-form-title {
-  font-size: 0.75rem;
+  font-size: 0.7rem;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.12em;
   color: var(--text-muted);
   margin: 0 0 0.6rem;
 }
@@ -169,10 +347,10 @@ body {
   width: 100%;
   margin-top: 0.25rem;
   padding: 0.35rem;
-  background: var(--bg-app);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
   font-size: 0.8rem;
 }
 
@@ -198,7 +376,7 @@ body {
   margin: -0.2rem 0 0.6rem;
   padding: 0.5rem 0.6rem;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius);
 }
 
 .metadata-surgical-status .hint {
@@ -217,7 +395,7 @@ body {
   margin-top: 0.75rem;
   padding: 0.6rem;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
 }
 
@@ -248,7 +426,7 @@ body {
   display: flex;
   gap: 0.25rem;
   flex-shrink: 0;
-  padding: 0.5rem 0.75rem 0;
+  padding: 0 0.75rem;
   background: var(--viewer-surface);
   border-bottom: 1px solid var(--viewer-border);
 }
@@ -256,18 +434,25 @@ body {
 .shell-tab {
   width: auto;
   margin-top: 0;
-  padding: 0.5rem 0.9rem;
+  padding: 0.7rem 0.8rem 0.6rem;
   border: none;
-  border-radius: 6px 6px 0 0;
+  border-radius: 0;
   background: transparent;
   color: var(--viewer-text-secondary);
   font-weight: 500;
   font-size: 0.85rem;
+  box-shadow: inset 0 -2px 0 transparent;
+}
+
+.shell-tab:hover {
+  background: transparent;
+  color: var(--viewer-text);
 }
 
 .shell-tab.active {
-  background: var(--viewer-bg);
-  color: var(--viewer-text);
+  background: transparent;
+  color: var(--text-active);
+  box-shadow: inset 0 -2px 0 var(--primary);
 }
 
 .shell-workspace-content {
@@ -281,9 +466,10 @@ body {
 }
 
 .shell-inspector h2 {
-  font-size: 0.85rem;
+  font-size: 0.7rem;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.12em;
   color: var(--text-muted);
   margin: 0 0 1rem;
 }
@@ -450,7 +636,7 @@ label.checkbox:has(input:disabled) {
   gap: 0.3rem;
   padding: 0.75rem 0.5rem;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
   cursor: pointer;
   text-align: center;
@@ -513,7 +699,7 @@ label.checkbox:has(input:disabled) {
   margin: 0.75rem 0;
   padding: 0.5rem 0.6rem;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
 }
 
@@ -618,22 +804,32 @@ button {
   width: 100%;
   padding: 0.5rem;
   margin-top: 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius);
   background: var(--primary);
-  color: #ffffff;
-  font-weight: 600;
+  color: var(--on-primary);
+  font-size: 0.85rem;
+  font-weight: 500;
   cursor: pointer;
 }
 
 button:hover {
   background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 
 button:disabled {
-  background: var(--disabled);
-  color: #ffffff;
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-muted);
   cursor: not-allowed;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 
 /* a button that still reads as clickable but isn't competing with the
@@ -641,13 +837,15 @@ button:disabled {
    below "save meshes") - blends toward the panel background instead of
    the default blue. */
 .button-subtle {
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
   font-weight: 500;
 }
 
 .button-subtle:hover {
-  background: var(--border);
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
@@ -662,7 +860,8 @@ button:disabled {
 
 .mode-toggle button {
   flex: 1;
-  background: var(--bg-subtle);
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
   color: var(--text-secondary);
   font-weight: 500;
   font-size: 0.8rem;
@@ -676,7 +875,8 @@ button:disabled {
 
 .mode-toggle button.active {
   background: var(--primary);
-  color: white;
+  border-color: var(--primary);
+  color: var(--on-primary);
 }
 
 .opacity-slider {
@@ -738,12 +938,11 @@ button:disabled {
   background: var(--bg-subtle);
   color: var(--text-primary);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius);
   font-size: 0.75rem;
   line-height: 1.4;
   font-weight: 400;
   text-align: left;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
   cursor: default;
   pointer-events: none;
 }
@@ -762,10 +961,10 @@ select {
   width: 100%;
   padding: 0.4rem;
   margin: 0.3rem 0;
-  background: var(--bg-app);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
   font-size: 0.85rem;
 }
 
@@ -773,7 +972,7 @@ select {
   margin: 0.5rem 0 1rem;
   padding: 0.6rem;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
 }
 
@@ -802,10 +1001,10 @@ select {
 .template-controls input[type="number"] {
   width: 100%;
   padding: 0.3rem;
-  background: var(--bg-app);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
 }
 
 /* the clip preview's sphere adjustment - a control you drive by watching
@@ -860,9 +1059,8 @@ select {
    inset outline instead of a border, so it doesn't shift the canvas by the
    outline's own width the way a border would. */
 .viewer-drag-active {
-  outline: 3px dashed var(--accent-teal);
-  outline-offset: -3px;
-  background: rgba(134, 210, 238, 0.08);
+  outline: 2px dashed var(--primary);
+  outline-offset: -2px;
 }
 
 .viewer-drop-hint {
@@ -871,9 +1069,10 @@ select {
   left: 50%;
   transform: translate(-50%, -50%);
   padding: 0.6rem 1rem;
-  border-radius: 8px;
-  background: rgba(10, 18, 51, 0.85);
-  color: var(--viewer-text);
+  border-radius: var(--radius);
+  background: var(--viewport-panel);
+  border: 1px solid var(--viewport-border);
+  color: var(--viewport-text);
   font-weight: 600;
   pointer-events: none;
 }
@@ -884,7 +1083,7 @@ select {
   left: 50%;
   transform: translate(-50%, -50%);
   pointer-events: none;
-  color: var(--viewer-text-secondary);
+  color: var(--viewport-text-secondary);
 }
 
 /* asymmetry heatmap's min/max legend - shown only while a facial heatmap
@@ -897,30 +1096,35 @@ select {
   flex-direction: column;
   align-items: center;
   gap: 0.3rem;
-  padding: 0.5rem 0.4rem;
-  background: rgba(10, 18, 51, 0.7);
-  border: 1px solid var(--viewer-border);
-  border-radius: 6px;
+  padding: 0.5rem 0.5rem;
+  background: var(--viewport-panel);
+  border: 1px solid var(--viewport-border);
+  border-radius: var(--radius);
   font-size: 0.7rem;
-  color: var(--viewer-text);
+  color: var(--viewport-text);
   pointer-events: none;
 }
 
-.scalar-bar-gradient {
-  width: 14px;
-  height: 140px;
-  border-radius: 3px;
-  background: linear-gradient(to top, #0000ff, #ffffff, #ff0000);
+/* the gradient itself comes from lib/dataColors.js (see ScalarBar.jsx), so
+   it's always the scale the viewer drew */
+.scalar-bar-scale {
+  position: relative;
 }
 
-/* matches three/measurementsLayer.js's applySequentialHeatmap (white ->
-   --accent-teal) - the cohort mean-shape's "spread" view, deliberately
-   distinct from the diverging blue/red scale above (see that module's
-   sequentialColor comment for why unsigned magnitude data gets its own
-   scale). */
-.scalar-bar-gradient-sequential {
-  background: linear-gradient(to top, #ffffff, var(--accent-teal));
+.scalar-bar-gradient {
+  width: 12px;
+  height: 140px;
+  border-radius: 2px;
+  border: 1px solid var(--viewport-border);
 }
+
+.scalar-bar-zero {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 5px);
+  transform: translateY(-50%);
+}
+
 
 /* identifies which color is which object, whenever the viewer is showing
    more than one at once - the static "compare to template" overlay, or a
@@ -933,11 +1137,11 @@ select {
   flex-direction: column;
   gap: 0.4rem;
   padding: 0.5rem 0.65rem;
-  background: rgba(10, 18, 51, 0.7);
-  border: 1px solid var(--viewer-border);
-  border-radius: 6px;
+  background: var(--viewport-panel);
+  border: 1px solid var(--viewport-border);
+  border-radius: var(--radius);
   font-size: 0.75rem;
-  color: var(--viewer-text);
+  color: var(--viewport-text);
   pointer-events: none;
 }
 
@@ -980,6 +1184,8 @@ select {
 .cohort-ws-tabs {
   flex: 0 0 auto;
   display: flex;
+  overflow-x: auto;
+  scrollbar-width: thin;
   align-items: center;
   gap: 0.25rem;
   padding: 0 1rem;
@@ -991,21 +1197,25 @@ select {
   width: auto;
   margin-top: 0;
   padding: 0.6rem 0.8rem;
+  flex-shrink: 0;
+  white-space: nowrap;
   border: none;
   border-radius: 0;
   background: transparent;
-  color: var(--viewer-text-secondary);
+  color: var(--text-secondary);
   font-weight: 500;
   font-size: 0.85rem;
+  box-shadow: inset 0 -2px 0 transparent;
 }
 
 .cohort-ws-tab:hover {
-  background: var(--bg-subtle);
+  background: transparent;
+  color: var(--text-primary);
 }
 
 .cohort-ws-tab.active {
-  background: var(--viewer-bg);
-  color: var(--viewer-text);
+  background: transparent;
+  color: var(--text-active);
   box-shadow: inset 0 -2px 0 var(--primary);
 }
 
@@ -1014,6 +1224,8 @@ select {
   margin: 0 0 0 auto;
   padding: 0.4rem 0.7rem;
   font-size: 0.8rem;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .cohort-ws-content {
@@ -1172,7 +1384,7 @@ select {
   height: 420px;
   margin-top: 0.75rem;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius);
   overflow: hidden;
   background: var(--viewer-bg);
 }
@@ -1182,10 +1394,10 @@ select {
   width: 100%;
   padding: 0.4rem;
   margin: 0.3rem 0 0.75rem;
-  background: var(--bg-app);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
   font-size: 0.85rem;
 }
 
@@ -1267,30 +1479,38 @@ select {
 .longitudinal-ws-tabs {
   flex: 0 0 auto;
   display: flex;
+  overflow-x: auto;
+  scrollbar-width: thin;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.5rem 1rem 0;
+  padding: 0 1rem;
   border-bottom: 1px solid var(--border);
 }
 
 .longitudinal-ws-tab {
   width: auto;
   margin-top: 0;
-  padding: 0.5rem 0.9rem;
+  padding: 0.6rem 0.8rem;
+  flex-shrink: 0;
+  white-space: nowrap;
   border: none;
-  border-radius: 6px 6px 0 0;
+  border-radius: 0;
   background: transparent;
   color: var(--text-secondary);
+  font-weight: 500;
+  font-size: 0.85rem;
+  box-shadow: inset 0 -2px 0 transparent;
 }
 
 .longitudinal-ws-tab:hover {
-  background: var(--bg-subtle);
+  background: transparent;
+  color: var(--text-primary);
 }
 
 .longitudinal-ws-tab.active {
-  background: var(--viewer-bg);
-  color: var(--viewer-text);
-  font-weight: 600;
+  background: transparent;
+  color: var(--text-active);
+  box-shadow: inset 0 -2px 0 var(--primary);
 }
 
 .longitudinal-ws-add-slot {
@@ -1324,7 +1544,7 @@ select {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   overflow: hidden;
   background: var(--bg-subtle);
 }
@@ -1496,7 +1716,7 @@ select {
    needs to stay square - it was capped to a small min(90vw,90vh) square
    before, which is the "much smaller screen" regression this restores. */
 .longitudinal-morphing-tab:fullscreen {
-  background: var(--bg-primary, #111);
+  background: var(--viewport-bg);
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1537,7 +1757,7 @@ select {
   gap: 0.5rem;
   flex-wrap: wrap;
   padding: 0.4rem 0.6rem;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   font-size: 0.8rem;
@@ -1613,7 +1833,7 @@ select {
 .confirm-dialog-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(5, 9, 28, 0.65);
+  background: var(--backdrop);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1623,10 +1843,9 @@ select {
 .confirm-dialog {
   background: var(--bg-surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius);
   padding: 1.25rem 1.5rem;
   max-width: 380px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
 .confirm-dialog h3 {
@@ -1661,30 +1880,38 @@ select {
 .facial-ws-tabs {
   flex: 0 0 auto;
   display: flex;
+  overflow-x: auto;
+  scrollbar-width: thin;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.5rem 1rem 0;
+  padding: 0 1rem;
   border-bottom: 1px solid var(--border);
 }
 
 .facial-ws-tab {
   width: auto;
   margin-top: 0;
-  padding: 0.5rem 0.9rem;
+  padding: 0.6rem 0.8rem;
+  flex-shrink: 0;
+  white-space: nowrap;
   border: none;
-  border-radius: 6px 6px 0 0;
+  border-radius: 0;
   background: transparent;
   color: var(--text-secondary);
+  font-weight: 500;
+  font-size: 0.85rem;
+  box-shadow: inset 0 -2px 0 transparent;
 }
 
 .facial-ws-tab:hover {
-  background: var(--bg-subtle);
+  background: transparent;
+  color: var(--text-primary);
 }
 
 .facial-ws-tab.active {
-  background: var(--viewer-bg);
-  color: var(--viewer-text);
-  font-weight: 600;
+  background: transparent;
+  color: var(--text-active);
+  box-shadow: inset 0 -2px 0 var(--primary);
 }
 
 .facial-ws-content {
@@ -1704,7 +1931,8 @@ select {
 
 .facial-define-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(260px, 1fr);
+  /* side by side when both fit, the viewer on top otherwise */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 1rem;
   align-items: start;
 }
@@ -1714,9 +1942,9 @@ select {
   width: 100%;
   aspect-ratio: 1;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   overflow: hidden;
-  background: var(--bg-subtle);
+  background: var(--viewport-bg);
 }
 
 .facial-define-hint {
@@ -1724,9 +1952,13 @@ select {
   left: 0.5rem;
   bottom: 0.5rem;
   margin: 0;
-  background: rgba(5, 9, 28, 0.65);
+  background: var(--viewport-panel);
+  color: var(--viewport-text);
+  border: 1px solid var(--viewport-border);
   padding: 0.15rem 0.5rem;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
+  max-width: calc(100% - 1rem);
+  font-size: 0.75rem;
 }
 
 .facial-define-sidebar {
@@ -1742,7 +1974,7 @@ select {
   gap: 0.5rem;
   padding: 0.6rem;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
 }
 
@@ -1802,7 +2034,7 @@ select {
 }
 
 .facial-form-warning {
-  color: var(--hc, #d1453d);
+  color: var(--danger);
 }
 
 .facial-legend {
@@ -1848,7 +2080,7 @@ select {
 }
 
 .facial-legend-value-error {
-  color: var(--hc, #d1453d);
+  color: var(--danger);
 }
 
 .facial-batch-picker {
@@ -1858,7 +2090,7 @@ select {
   align-items: center;
   gap: 0.6rem;
   padding: 0.5rem;
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 
 .facial-batch-nav {
@@ -1882,20 +2114,20 @@ select {
   aspect-ratio: 1;
   margin: 0 auto 0.75rem;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   overflow: hidden;
   background: var(--bg-subtle);
 }
 
 .facial-batch-error {
-  color: var(--hc, #d1453d);
+  color: var(--danger);
 }
 
 .facial-batch-failures-summary {
   margin-bottom: 0.75rem;
   padding: 0.5rem 0.75rem;
-  border: 1px solid var(--hc, #d1453d);
-  border-radius: 6px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
   background: var(--bg-subtle);
 }
 
@@ -2051,7 +2283,7 @@ select {
   width: 100%;
   aspect-ratio: 1;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   overflow: hidden;
   background: var(--bg-subtle);
 }
@@ -2083,8 +2315,8 @@ select {
 
 .meanshape-ws-excluded {
   padding: 0.5rem 0.75rem;
-  border: 1px solid var(--hc, #d1453d);
-  border-radius: 6px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
   background: var(--bg-subtle);
 }
 
@@ -2094,4 +2326,37 @@ select {
   max-height: 140px;
   overflow-y: auto;
   font-size: 0.85rem;
+}
+
+.web-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  height: 100vh;
+}
+
+.web-loading-mark {
+  width: 56px;
+  height: 56px;
+}
+
+.web-loading-brand {
+  font-size: 1.6rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-active);
+}
+
+.web-loading-py {
+  color: var(--primary);
+}
+
+[data-theme="dark"] .web-loading-py {
+  color: var(--accent);
+}
+
+.web-loading-error {
+  color: var(--warning);
 }

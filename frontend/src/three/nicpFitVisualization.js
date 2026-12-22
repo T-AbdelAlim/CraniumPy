@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { templateMaterial } from "../lib/appearance.js";
 
 // per-vertex "nodes" overlay - a THREE.Points sibling per mesh child,
 // sharing that child's own geometry (so the dots always sit exactly on
@@ -11,7 +12,9 @@ export function addNodesOverlay(meshObject, color, size) {
   const pointsObjects = [];
   meshObject.traverse((child) => {
     if (!child.isMesh) return;
-    const points = new THREE.Points(child.geometry, new THREE.PointsMaterial({ color, size, sizeAttenuation: true }));
+    const material = new THREE.PointsMaterial({ color: color ?? 0xffffff, size, sizeAttenuation: true });
+    // no colour given: the template's, following the viewport
+    const points = new THREE.Points(child.geometry, color == null ? templateMaterial(material) : material);
     child.add(points);
     pointsObjects.push(points);
   });

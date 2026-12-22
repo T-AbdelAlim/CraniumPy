@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { OKABE_ITO } from "../lib/dataColors.js";
 
 function createMarker(radius, color) {
   return new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 16), new THREE.MeshBasicMaterial({ color }));
@@ -22,7 +23,7 @@ export function syncLandmarkMarkers({ sceneBag, markersRef, landmarks, colors, r
 
   for (const [name, point] of Object.entries(landmarks)) {
     if (!markers[name]) {
-      const marker = createMarker(radius, colors[name] ?? 0x4ade80);
+      const marker = createMarker(radius, colors[name] ?? OKABE_ITO.green);
       sceneBag.scene.add(marker);
       markers[name] = marker;
     }

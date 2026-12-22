@@ -1,4 +1,18 @@
+import { useState } from "react";
+import { Box, Layers, Moon, ScanFace, Sun, TrendingUp, User, Users } from "lucide-react";
 import ResizablePane from "./ResizablePane.jsx";
+import BrandMark from "../BrandMark.jsx";
+import { VIEWPORT_MODES, getAppearance, setAppearance } from "../../lib/appearance.js";
+
+const APP_MODES = [
+  { id: "patients", label: "Per patient", icon: User },
+  { id: "longitudinal", label: "Longitudinal", icon: TrendingUp },
+  { id: "facial", label: "Facial Anthropometrics", icon: ScanFace },
+  { id: "meanshape", label: "Mean Shape", icon: Layers },
+  { id: "cohort", label: "Cohort", icon: Users },
+];
+
+const VIEWPORT_LABELS = { theme: "same as the theme", light: "light", dark: "dark" };
 
 // the persistent application shell: left nav, top context bar, center
 // workspace (with its own tab strip), right inspector. the nav switches
@@ -34,52 +48,60 @@ export default function Shell({
   inspector,
   metadataForm,
 }) {
+  const [appearance, setAppearanceState] = useState(getAppearance);
+  const toggleTheme = () => setAppearanceState(setAppearance({ theme: appearance.theme === "dark" ? "light" : "dark" }));
+  const nextViewport = () =>
+    setAppearanceState(
+      setAppearance({ viewport: VIEWPORT_MODES[(VIEWPORT_MODES.indexOf(appearance.viewport) + 1) % VIEWPORT_MODES.length] }),
+    );
+
   return (
     <div className="shell">
       <header className="shell-topbar">
-        <span className="shell-brand">CraniumPy</span>
+        <span className="shell-brand">
+          <BrandMark className="shell-brand-mark" />
+          <span>
+            Cranium<span className="shell-brand-py">Py</span>
+          </span>
+        </span>
         {contextLabel && <span className="shell-context">{contextLabel}</span>}
+        <div className="shell-topbar-actions">
+          <button
+            type="button"
+            className="icon-button"
+            title={`3D view background: ${VIEWPORT_LABELS[appearance.viewport]}`}
+            aria-label={`3D view background: ${VIEWPORT_LABELS[appearance.viewport]}`}
+            onClick={nextViewport}
+          >
+            <Box size={18} strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            title={appearance.theme === "dark" ? "Light mode" : "Dark mode"}
+            aria-label={appearance.theme === "dark" ? "Light mode" : "Dark mode"}
+            onClick={toggleTheme}
+          >
+            {appearance.theme === "dark" ? <Sun size={18} strokeWidth={1.75} /> : <Moon size={18} strokeWidth={1.75} />}
+          </button>
+        </div>
       </header>
 
       <ResizablePane side="left" defaultWidth={230} storageKey="nav">
         <nav className="shell-nav">
           <div className="shell-nav-top">
             <h3 className="metadata-form-title">Workspace</h3>
-            <button
-              type="button"
-              className={appMode === "patients" ? "shell-nav-item active" : "shell-nav-item"}
-              onClick={() => onAppModeChange("patients")}
-            >
-              Per patient
-            </button>
-            <button
-              type="button"
-              className={appMode === "longitudinal" ? "shell-nav-item active" : "shell-nav-item"}
-              onClick={() => onAppModeChange("longitudinal")}
-            >
-              Longitudinal
-            </button>
-            <button
-              type="button"
-              className={appMode === "facial" ? "shell-nav-item active" : "shell-nav-item"}
-              onClick={() => onAppModeChange("facial")}
-            >
-              Facial Anthropometrics
-            </button>
-            <button
-              type="button"
-              className={appMode === "meanshape" ? "shell-nav-item active" : "shell-nav-item"}
-              onClick={() => onAppModeChange("meanshape")}
-            >
-              Mean Shape
-            </button>
-            <button
-              type="button"
-              className={appMode === "cohort" ? "shell-nav-item active" : "shell-nav-item"}
-              onClick={() => onAppModeChange("cohort")}
-            >
-              Cohort
-            </button>
+            {APP_MODES.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                className={appMode === id ? "shell-nav-item active" : "shell-nav-item"}
+                onClick={() => onAppModeChange(id)}
+              >
+                <Icon size={17} strokeWidth={1.75} />
+                {label}
+              </button>
+            ))}
           </div>
           {metadataForm && <div className="shell-nav-bottom">{metadataForm}</div>}
         </nav>

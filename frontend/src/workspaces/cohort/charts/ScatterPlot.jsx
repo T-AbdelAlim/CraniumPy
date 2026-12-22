@@ -1,8 +1,8 @@
-// distinct, readable-on-dark colors for up to 8 stratify groups - cycles if
-// there are more (no attempt at a "nice" categorical palette beyond that,
-// this cohort workspace isn't trying to be a full charting library).
-// Erasmus MC blues: light blue, accent, pale, and tints/shades of the navy
-const PALETTE = ["#86d2ee", "#1f8fc7", "#e1f4fc", "#5b75d6", "#b8c2e8", "#4fb6dd", "#9aa7d6", "#7684b0"];
+import { CATEGORICAL, hex } from "../../../lib/dataColors.js";
+
+// distinct colors for up to 8 stratify groups (the categorical data
+// colours, see lib/dataColors.js) - cycles if there are more.
+const PALETTE = CATEGORICAL.map(hex);
 
 // dependency-free inline-SVG scatter plot - points is [{x, y, group}], group
 // optional (falls back to a single un-colored series when the caller didn't
@@ -37,7 +37,7 @@ export default function ScatterPlot({ points, xLabel, yLabel }) {
   const toY = (v) => height - padding - ((v - yMin) / yRange) * (height - 2 * padding);
 
   const groups = [...new Set(points.map((p) => p.group).filter((g) => g !== undefined))];
-  const colorFor = (group) => (group === undefined ? "var(--primary)" : PALETTE[groups.indexOf(group) % PALETTE.length]);
+  const colorFor = (group) => (group === undefined ? "var(--data-single)" : PALETTE[groups.indexOf(group) % PALETTE.length]);
 
   return (
     <div>

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { GUIDE_COLOR_LIGHT, OKABE_ITO } from "../lib/dataColors.js";
 
 // Facial Anthropometrics workspace's own measurement overlay: a connecting
 // line - a smoothed surface trace for a geodesic Linear measurement or an
@@ -16,8 +17,8 @@ import * as THREE from "three";
 
 const AREA_FILL_OPACITY = 0.32;
 const OTHER_HALF_OPACITY = 0.35;
-const OTHER_HALF_COLOR = 0x8c8c8c;
-const MIDPLANE_COLOR = 0x9ec5ff;
+const OTHER_HALF_COLOR = GUIDE_COLOR_LIGHT;
+const MIDPLANE_COLOR = OKABE_ITO.skyBlue;
 const MIDPLANE_OPACITY = 0.16;
 const MIDPLANE_EDGE_OPACITY = 0.55;
 const MIDPLANE_MARGIN = 1.06; // of the mesh's own height/depth

@@ -15,22 +15,22 @@ import { addCorrespondenceMarkers, removeCorrespondenceMarkers } from "../three/
 import { addFacialMeasurementLines, removeFacialMeasurementLines } from "../three/facialMeasurementOverlay.js";
 import { addProtrusions, removeProtrusions, styleProtrusions } from "../three/protrusionOverlay.js";
 import { addClipPreview, removeClipPreview, setClipPreviewSphere } from "../three/clipPreviewOverlay.js";
+import { templateMaterial } from "../lib/appearance.js";
+import { MEASUREMENT_COLORS, MESH_COLOR } from "../lib/dataColors.js";
 
 // landmarks are drawn twice the size of the measurement markers - they're
 // what gets clicked and alt-dragged, and at the shared size they all but
 // vanish on a scan that includes the shoulders.
 const LANDMARK_MARKER_SCALE = 2;
 
-// deforming-template color during a live NICP fit - matches the --hc red
-// token already used elsewhere in this app, so "moving/deforming" reads as
-// a consistent color across the UI rather than introducing a new one.
-const NICP_DEFORM_COLOR = 0x1f8fc7;
-// same beige plainMaterial() (three/meshDisplay.js) uses - the target/
+// deforming-template color during a live NICP fit - the same colour the
+// template overlay uses, so "template" reads the same everywhere.
+// same neutral plainMaterial() (three/meshDisplay.js) uses - the target/
 // patient mesh's node dots use this regardless of whatever material the
 // mesh actually has on (plain, textured, vertex-colored) - this is a
 // technical visualization aid during a fit, not meant to track the mesh's
 // real appearance.
-const TARGET_NODE_COLOR = 0xe8d9c0;
+const TARGET_NODE_COLOR = MESH_COLOR;
 // Analysis workspace's starting mesh opacity, whenever a measurements/
 // heatmap/metopic overlay first shows - the user's own opacity slider
 // (App.jsx's analysisMeshOpacity, via setMeshOpacity) immediately overrides
@@ -388,17 +388,18 @@ const Viewer = forwardRef(function Viewer({ wireframe, textureEnabled, landmarks
           if (!child.isMesh) return;
           child.geometry.computeVertexNormals();
           child.material?.dispose();
-          child.material = new THREE.MeshBasicMaterial({
-            color: NICP_DEFORM_COLOR,
-            wireframe: true,
-            transparent: true,
-            opacity: 0.35,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          });
+          child.material = templateMaterial(
+            new THREE.MeshBasicMaterial({
+              wireframe: true,
+              transparent: true,
+              opacity: 0.5,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+          );
         });
         nicpPreviewRef.current = object;
-        nicpPreviewNodesRef.current = addNodesOverlay(object, NICP_DEFORM_COLOR, meshStateRef.current.markerRadius * 0.4);
+        nicpPreviewNodesRef.current = addNodesOverlay(object, null, meshStateRef.current.markerRadius * 0.4);
 
         applyWireframeState(meshStateRef, true);
         applyOpacityState(meshStateRef, 0.75);
@@ -624,7 +625,7 @@ const Viewer = forwardRef(function Viewer({ wireframe, textureEnabled, landmarks
     // craniumpy_core.cohort.SpreadBand and three/spreadBandOverlay.js) - id
     // lets the caller (MeanShapeTab.jsx) show up to three of these
     // independently (one per applicable band) without one hiding another.
-    showSpreadBand(id, innerPoints, outerPoints, closed, color = 0xd1453d) {
+    showSpreadBand(id, innerPoints, outerPoints, closed, color = MEASUREMENT_COLORS.hc) {
       const sceneBag = sceneBagRef.current;
       if (!sceneBag) return;
       removeSpreadBandRibbon(sceneBag, spreadBandsRef.current[id]);

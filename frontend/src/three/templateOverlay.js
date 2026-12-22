@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { templateMaterial } from "../lib/appearance.js";
+import { AXIS_COLORS, GUIDE_COLOR, OKABE_ITO } from "../lib/dataColors.js";
 
 // plain vertex-average centroid across all mesh children - not the
 // slice-based center-of-mass the backend uses for craniometrics, just a
@@ -56,13 +58,14 @@ export function addTemplateOverlay({ sceneBag, templateObject, meshObject, marke
   templateObject.traverse((child) => {
     if (!child.isMesh) return;
     child.geometry.computeVertexNormals();
-    child.material = new THREE.MeshStandardMaterial({
-      color: 0x86d2ee,
-      transparent: true,
-      opacity: 0.35,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
+    child.material = templateMaterial(
+      new THREE.MeshStandardMaterial({
+        transparent: true,
+        opacity: 0.35,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
   });
   sceneBag.scene.add(templateObject);
 
@@ -80,9 +83,9 @@ export function addTemplateOverlay({ sceneBag, templateObject, meshObject, marke
   // 30% just for Y so the upward arrow doesn't look stubby next to the
   // other two.
   const axisDefs = [
-    { dir: new THREE.Vector3(1, 0, 0), color: 0xff4d4d, label: "X", span },
-    { dir: new THREE.Vector3(0, 1, 0), color: 0x4dff88, label: "Y", span: span * 1.3 },
-    { dir: new THREE.Vector3(0, 0, 1), color: 0x86d2ee, label: "Z", span },
+    { dir: new THREE.Vector3(1, 0, 0), color: AXIS_COLORS.x, label: "X", span },
+    { dir: new THREE.Vector3(0, 1, 0), color: AXIS_COLORS.y, label: "Y", span: span * 1.3 },
+    { dir: new THREE.Vector3(0, 0, 1), color: AXIS_COLORS.z, label: "Z", span },
   ];
   const labelSize = span * 0.084;
   for (const { dir, color, label, span: axisSpan } of axisDefs) {
@@ -97,11 +100,11 @@ export function addTemplateOverlay({ sceneBag, templateObject, meshObject, marke
   }
   sceneBag.scene.add(axesObject);
 
-  const cogMeshMarker = addCogMarker(sceneBag, meshCentroid, 0x1f8fc7, markerRadius * 1.4);
-  const cogTemplateMarker = addCogMarker(sceneBag, templateCentroid, 0x86d2ee, markerRadius * 1.4);
+  const cogMeshMarker = addCogMarker(sceneBag, meshCentroid, OKABE_ITO.orange, markerRadius * 1.4);
+  const cogTemplateMarker = addCogMarker(sceneBag, templateCentroid, OKABE_ITO.blue, markerRadius * 1.4);
 
   const lineGeo = new THREE.BufferGeometry().setFromPoints([meshCentroid, templateCentroid]);
-  const cogLine = new THREE.Line(lineGeo, new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: 3, gapSize: 2 }));
+  const cogLine = new THREE.Line(lineGeo, new THREE.LineDashedMaterial({ color: GUIDE_COLOR, dashSize: 3, gapSize: 2 }));
   cogLine.computeLineDistances();
   sceneBag.scene.add(cogLine);
 

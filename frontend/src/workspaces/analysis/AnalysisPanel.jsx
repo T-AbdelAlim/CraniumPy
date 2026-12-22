@@ -2,6 +2,7 @@ import SaveFolderControl from "../../components/SaveFolderControl.jsx";
 import ProfileChart from "../../components/ProfileChart.jsx";
 import InfoTooltip from "../../components/InfoTooltip.jsx";
 import { MEASUREMENT_EXPLAINERS, GRAPH_EXPLAINERS, IDEAL_PARABOLA_EXPLAINER } from "../../lib/measurementExplainers.js";
+import { OKABE_ITO, hex } from "../../lib/dataColors.js";
 
 // everything the 3 profile charts need, derived from one MetopicResult:
 //  - phiIdeal/kappaIdeal: the same "ideal (parabola)" reference curves the
@@ -46,9 +47,9 @@ function metopicChartData(metopic) {
     phiIdeal: clip(phiIdealFull),
     kappaIdeal: clip(kappaIdealFull),
     bands: [
-      { x0: metopic.central_window[0], x1: metopic.central_window[1], color: "#d1453d" },
-      { x0: metopic.left_temporal_window[0], x1: metopic.left_temporal_window[1], color: "#86d2ee" },
-      { x0: metopic.right_temporal_window[0], x1: metopic.right_temporal_window[1], color: "#86d2ee" },
+      { x0: metopic.central_window[0], x1: metopic.central_window[1], color: hex(OKABE_ITO.vermillion) },
+      { x0: metopic.left_temporal_window[0], x1: metopic.left_temporal_window[1], color: hex(OKABE_ITO.skyBlue) },
+      { x0: metopic.right_temporal_window[0], x1: metopic.right_temporal_window[1], color: hex(OKABE_ITO.skyBlue) },
     ],
   };
 }

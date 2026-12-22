@@ -27,6 +27,7 @@ from dataclasses import dataclass
 import numpy as np
 import trimesh
 
+from .proximity import closest_point
 from .remesh import repair_mesh
 
 # frontal_bossing()'s sellion-snap tolerance: past this many mm, the nearest
@@ -461,7 +462,7 @@ def registered_sellion(mesh: trimesh.Trimesh, reference_sellion: np.ndarray) -> 
         return reference_sellion
     lowest = front[front[:, 1] < front[:, 1].min() + 2.0]
     point = lowest[np.argmax(lowest[:, 2])]
-    snapped, _, _ = trimesh.proximity.closest_point(mesh, point[np.newaxis, :])
+    snapped, _, _ = closest_point(mesh, point[np.newaxis, :])
     return snapped[0]
 
 
@@ -510,7 +511,7 @@ def frontal_bossing(mesh: trimesh.Trimesh, sellion: np.ndarray, slice_height: fl
     a CRANIAL clip removes the nasal-root region entirely, though - it
     simply isn't part of a cranial-target mesh at all, unlike the "a
     millimetre or two of decimation drift" case snapping was built for.
-    trimesh.proximity.closest_point still returns an answer regardless
+    closest_point still returns an answer regardless
     (the nearest point on the mesh to wherever sellion is, however far
     that turns out to be), but that answer is just whatever the clip
     boundary happens to be nearest to sellion's position - under no
@@ -523,7 +524,7 @@ def frontal_bossing(mesh: trimesh.Trimesh, sellion: np.ndarray, slice_height: fl
     "nearest point" that no longer means what the caller expects it to.
     """
     sellion = np.asarray(sellion, dtype=np.float64)
-    snapped, snap_dist, _ = trimesh.proximity.closest_point(mesh, sellion[np.newaxis, :])
+    snapped, snap_dist, _ = closest_point(mesh, sellion[np.newaxis, :])
     if snap_dist[0] <= _SELLION_SNAP_MAX_MM:
         sellion = snapped[0]
 

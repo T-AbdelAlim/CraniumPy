@@ -318,6 +318,23 @@ export async function saveAnalysis(sessionId, destDir, metadata, cohortXlsxPath,
   return response.json(); // {saved_to}
 }
 
+// browser: this session's row into a cohort folder picked on this
+// computer (the template fit goes into its meshes folder) - the zip
+// download has nowhere to keep it. see lib/localFolder.js
+export async function saveToCohort(sessionId, metadata, cohortXlsxPath, exportSelection) {
+  const response = await fetch(`/api/sessions/${sessionId}/save/cohort`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      metadata: metadata || {},
+      cohort_xlsx_path: cohortXlsxPath,
+      ...exportSelectionFields(exportSelection),
+    }),
+  });
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
 // browser: zip-download url for the meshes plus a nested analysis/
 // (summary spreadsheet + PDF report included, same as the desktop save
 // above) - metadata rides along as query params since a GET download

@@ -6,6 +6,8 @@ import { heatmapMax, heatmapMaxAbs } from "../../../three/measurementsLayer.js";
 import InfoTooltip from "../../../components/InfoTooltip.jsx";
 import { MEASUREMENT_EXPLAINERS } from "../../../lib/measurementExplainers.js";
 import { buildGroupLabel, buildMeanShapeFilename } from "../lib/naming.js";
+import { GUIDE_COLOR, MEASUREMENT_COLORS, OKABE_ITO } from "../../../lib/dataColors.js";
+import ScalarBar from "../../../components/ScalarBar.jsx";
 
 const MEAN_SHAPE_EXPLAINER =
   "the vertex-by-vertex average shape of every patient in the selected group, each already fit to the same " +
@@ -39,15 +41,14 @@ const SPREAD_BAND_OVERLAY_EXPLAINER =
   "contours varies patient to patient across the group.";
 
 // colors for the live 3D spread-band ribbons, matching the shading colors
-// the PDF report already uses for the same bands (see results_bundle.py's
+// the PDF report uses for the same bands (see results_bundle.py's
 // _draw_measurements/_draw_metopic fill colors) - the sagittal one has no
-// PDF fill color of its own to match (that page uses "#3a3a3a" too), so it
-// reuses frontalBossingOverlay.js's own angle-line orange instead, to stay
-// visually distinct from the metopic band whenever both could theoretically
-// render (they never do - one applies to cranium groups, the other to face).
-const HC_RING_BAND_COLOR = 0xd1453d;
-const METOPIC_BAND_COLOR = 0x3a3a3a;
-const SAGITTAL_BAND_COLOR = 0x86d2ee;
+// PDF fill color of its own to match (that page uses the guide grey too),
+// so it reuses frontalBossingOverlay.js's own angle-line colour instead, to
+// stay visually distinct from the metopic band.
+const HC_RING_BAND_COLOR = MEASUREMENT_COLORS.hc;
+const METOPIC_BAND_COLOR = GUIDE_COLOR;
+const SAGITTAL_BAND_COLOR = OKABE_ITO.skyBlue;
 
 // groups rows by nicp_template, keeping only rows with a real nicp_mesh_path
 // (see api/results_bundle.py's _nicp_mesh_path - blank when no NICP fit was
@@ -525,25 +526,13 @@ export default function MeanShapeTab({ rows, filters }) {
         <Viewer ref={viewerRef} wireframe={false} textureEnabled={false} landmarks={{}} landmarkColors={{}} />
         {!result && <p className="hint overlay">Pick a group and compute a mean shape to see it here.</p>}
         {result && viewMode === "spread" && (
-          <div className="heatmap-scalar-bar">
-            <span>+{heatmapMax(result.spreadHeatmap).toFixed(1)} mm spread</span>
-            <div className="scalar-bar-gradient scalar-bar-gradient-sequential" />
-            <span>0 mm</span>
-          </div>
+          <ScalarBar kind="sequential" max={heatmapMax(result.spreadHeatmap)} label="spread" />
         )}
         {result && viewMode === "reference" && activeReferenceHeatmap && (
-          <div className="heatmap-scalar-bar">
-            <span>+{heatmapMaxAbs(activeReferenceHeatmap).toFixed(1)} mm out</span>
-            <div className="scalar-bar-gradient" />
-            <span>-{heatmapMaxAbs(activeReferenceHeatmap).toFixed(1)} mm in</span>
-          </div>
+          <ScalarBar kind="diverging" max={heatmapMaxAbs(activeReferenceHeatmap)} high="out" low="in" />
         )}
         {result && viewMode === "measurements" && measurementsView === "asymmetry" && measurements && (
-          <div className="heatmap-scalar-bar">
-            <span>+{heatmapMaxAbs(measurements.asymmetry.heatmap).toFixed(1)} mm</span>
-            <div className="scalar-bar-gradient" />
-            <span>-{heatmapMaxAbs(measurements.asymmetry.heatmap).toFixed(1)} mm</span>
-          </div>
+          <ScalarBar kind="diverging" max={heatmapMaxAbs(measurements.asymmetry.heatmap)} />
         )}
       </div>
     </section>

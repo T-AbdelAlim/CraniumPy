@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { GUIDE_COLOR, GUIDE_COLOR_LIGHT, OKABE_ITO } from "../lib/dataColors.js";
 
 // forehead contour + fitted parabola + regions + frontal-angle construction,
 // live on the mesh - the Analysis workspace's metopic/frontal-shape
@@ -11,12 +12,12 @@ import * as THREE from "three";
 // param) so the Longitudinal workspace can draw two timepoints' contours in
 // two distinct, legend-matched palettes in the same viewer.
 const DEFAULT_METOPIC_COLORS = {
-  contour: 0x3a3a3a,
-  parabola: 0x1f8fc7,
-  central: 0xd1453d,
-  temporal: 0x86d2ee,
-  frontalAngle: 0x16a34a,
-  midline: 0x999999,
+  contour: GUIDE_COLOR,
+  parabola: OKABE_ITO.blue,
+  central: OKABE_ITO.vermillion,
+  temporal: OKABE_ITO.skyBlue,
+  frontalAngle: OKABE_ITO.green,
+  midline: GUIDE_COLOR_LIGHT,
 };
 
 function toVec3(point2d, y) {

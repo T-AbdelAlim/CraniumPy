@@ -58,7 +58,8 @@ export default function LongitudinalWorkspace({ onSnapshotChange, initialStagedM
     () => initialSnapshot?.selectedTrendMetricIds ?? defaultTrendMetricIds(slots)
   );
   // where the Trends "export results" button and 3D Morphing's "export
-  // video" button write to (a native folder picker, desktop-only - see
+  // video" button write to (a native folder picker on desktop, a folder
+  // picked in Chrome or Edge in the browser version - see
   // TrendsTab.jsx/MorphControl.jsx) - one shared destination for both,
   // since they're both "save this workspace's own output somewhere",
   // rather than two independent choices to keep track of. null until

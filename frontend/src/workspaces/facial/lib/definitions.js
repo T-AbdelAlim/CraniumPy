@@ -75,7 +75,7 @@ export function definitionsFromFile(text) {
       type: m.type,
       pointIds,
       geodesic: m.type === "linear" ? !!m.geodesic : false,
-      color: typeof m.color === "string" ? m.color : "#4ade80",
+      color: typeof m.color === "string" ? m.color : "#009e73",
       ...(m.type === "asymmetry" ? { side: m.side } : {}),
     };
   });

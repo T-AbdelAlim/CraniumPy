@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="500" viewBox="0 0 1600 500" role="img" aria-labelledby="title desc">
+  <title id="title">CraniumPy light logo lockup</title>
+  <desc id="desc">Topographic contour icon with the word CraniumPy on a light background.</desc>
+  <rect width="1600" height="500" fill="#F5F7F6"/>
+  <g transform="translate(70,60)">
+    <path d="M136 7
+             C94 8, 53 28, 28 59
+             C5 86, -7 119, -5 157
+             C-2 208, 17 246, 47 280
+             C77 314, 116 338, 164 344
+             C208 349, 254 339, 292 313
+             C333 285, 358 245, 362 196
+             C366 151, 353 108, 327 74
+             C299 38, 259 15, 214 9
+             C187 5, 162 5, 136 7 Z"
+          fill="none" stroke="#173E43" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M140 49
+             C108 51, 77 67, 57 92
+             C39 115, 29 143, 31 174
+             C34 215, 49 246, 73 274
+             C98 303, 131 323, 171 329
+             C207 333, 245 325, 277 303
+             C311 279, 332 246, 336 206
+             C340 169, 330 134, 308 107
+             C284 78, 251 59, 212 52
+             C189 48, 164 47, 140 49 Z"
+          fill="none" stroke="#4E928B" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M146 93
+             C122 95, 99 108, 84 127
+             C70 145, 63 167, 65 192
+             C67 225, 80 250, 99 271
+             C119 294, 145 311, 176 316
+             C206 321, 236 314, 262 296
+             C289 278, 305 252, 308 220
+             C311 190, 303 162, 286 140
+             C267 117, 241 102, 211 96
+             C189 92, 169 91, 146 93 Z"
+          fill="none" stroke="#173E43" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M155 131
+             C138 132, 121 142, 110 156
+             C99 170, 94 186, 95 205
+             C97 230, 106 249, 120 264
+             C136 282, 156 295, 180 299
+             C204 303, 229 298, 249 284
+             C270 270, 282 249, 284 225
+             C286 202, 280 181, 267 164
+             C253 146, 233 135, 210 132
+             C192 129, 173 129, 155 131 Z"
+          fill="none" stroke="#79ADA8" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g transform="translate(500,95)">
+    <text x="0" y="185" font-family="'IBM Plex Sans', Inter, Arial, sans-serif" font-size="190" font-weight="700" fill="#173E43" letter-spacing="-5">Cranium<tspan fill="#4E928B">Py</tspan></text>
+  </g>
+</svg>

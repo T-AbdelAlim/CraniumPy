@@ -26,6 +26,7 @@ from craniumpy_core.metopic import analyze_forehead
 from craniumpy_core.registration.rigid import FACE_REFERENCE_TRIANGLE, REFERENCE_TRIANGLE, RigidTransform
 from craniumpy_core.template_registry import SHIPPED_TEMPLATES, load_shipped_template
 from api.results_bundle import (
+    add_to_cohort,
     build_analysis_bundle,
     build_meshes_bundle,
     build_results_bundle,
@@ -328,6 +329,11 @@ async def upload_mesh(files: list[UploadFile]) -> UploadResponse:
         raise HTTPException(status_code=400, detail="no files uploaded")
     primary_name, contents_by_name = _load_primary_and_resolver(files)
     mesh = _load_mesh_from_upload(primary_name, contents_by_name)
+    # the file contents aren't needed anymore - a big scan's few hundred MB
+    # would otherwise stay around while the light copy is made below
+    for f in files:
+        f.file.close()
+    del contents_by_name
 
     session = store.create(mesh, original_filename=primary_name)
     repair_worker.warm_up()
@@ -348,6 +354,7 @@ def open_mesh_from_paths(request: OpenFromPathsRequest) -> UploadResponse:
     without asking where."""
     primary_name, contents_by_name = _load_primary_and_resolver_from_paths(request.paths)
     mesh = _load_mesh_from_upload(primary_name, contents_by_name)
+    del contents_by_name
 
     primary_path = next(p for p in request.paths if Path(p).name == primary_name)
     session = store.create(mesh, original_filename=primary_name, source_dir=Path(primary_path).parent)
@@ -1575,6 +1582,40 @@ def download_analysis_bundle(
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{folder_name}.zip"'},
     )
+
+
+@router.post("/{session_id}/save/cohort", response_model=SaveResultsResponse)
+def save_to_cohort(session_id: str, save_request: SaveRequest) -> SaveResultsResponse:
+    """just the cohort row (and the template fit, into the cohort's meshes
+    folder) - what the browser version does next to its zip download. see
+    results_bundle.add_to_cohort"""
+    session = _get_session(session_id)
+    if not save_request.cohort_xlsx_path:
+        raise HTTPException(status_code=400, detail="no cohort file given")
+    if session.job_status != "done" or session.result is None:
+        raise HTTPException(status_code=409, detail=f"no completed analysis yet (status: {session.job_status})")
+
+    r = session.result
+    request: AnalyzeRequest = r["request"]
+    craniometrics, asymmetry, metopic, frontal_bossing = _apply_export_selection(
+        r["craniometrics"], r["asymmetry"], r.get("metopic"), r.get("frontal_bossing"),
+        include_measurements=save_request.include_measurements,
+        include_asymmetry=save_request.include_asymmetry,
+    )
+    cohort_path = Path(save_request.cohort_xlsx_path)
+    add_to_cohort(
+        cohort_path,
+        original_filename=session.original_filename,
+        target=request.target,
+        craniometrics=craniometrics,
+        asymmetry=asymmetry,
+        config=_config_with_nicp(request.model_dump(), session),
+        nicp_mesh=session.nicp_result_mesh,
+        metopic=metopic,
+        frontal_bossing=frontal_bossing,
+        metadata=save_request.metadata.model_dump(),
+    )
+    return SaveResultsResponse(saved_to=str(cohort_path))
 
 
 @router.post("/{session_id}/save/analysis", response_model=SaveResultsResponse)

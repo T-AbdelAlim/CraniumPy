@@ -24,3 +24,6 @@ CP_*/
 
 # private notes
 /ROADMAP.md
+
+# browser version: Pyodide release and compiled wheels (see web/build_web.py)
+/web/vendor/

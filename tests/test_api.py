@@ -1467,6 +1467,69 @@ def test_save_analysis_cohort_xlsx_records_nicp_mesh_path(client, landmarks_payl
     assert mapping_header.index("nicp_mesh_path") == mapping_header.index("file_path") + 1
 
 
+def test_save_cohort_adds_the_row_and_keeps_the_fit_in_the_cohort_folder(client, landmarks_payload, tmp_path):
+    # the browser version's export: no results folder, just the cohort row,
+    # with the template fit kept in the cohort's own meshes folder - where
+    # loading the cohort looks for it
+    import shutil
+
+    tmp_mesh = tmp_path / "scans" / "patient.ply"
+    tmp_mesh.parent.mkdir()
+    shutil.copy(TEMPLATE_PATH, tmp_mesh)
+    session_id = client.post("/api/sessions/from-paths", json={"paths": [str(tmp_mesh)]}).json()["session_id"]
+    assert _clip_and_run(client, session_id, {"target": "cranium", "landmarks": landmarks_payload}) == "done"
+    nicp = {"template": "clipped_template_xy", "alpha_start": 50, "alpha_end": 1, "alpha_steps": 3, "inner_iters": 1, "dist_threshold": 50.0}
+    assert _run_run(client, session_id, {"nicp": nicp}) == "done"
+
+    cohort_path = tmp_path / "cohort" / "cohort.xlsx"
+    cohort_path.parent.mkdir()
+    response = client.post(
+        f"/api/sessions/{session_id}/save/cohort",
+        json={"metadata": {"file_name": "patient.ply", "patient_id": "P1"}, "cohort_xlsx_path": str(cohort_path)},
+    )
+    assert response.status_code == 200, response.text
+
+    rows = _read_xlsx_rows(cohort_path.read_bytes())
+    assert len(rows) == 1 and rows[0]["cohort_id"] == "C00001"
+    assert "patient_id" not in rows[0]
+    mapping_rows = _read_xlsx_rows(_id_mapping_path(cohort_path).read_bytes())
+    assert Path(mapping_rows[0]["nicp_mesh_path"]) == cohort_path.parent / "meshes" / "patient_rg_CN.ply"
+    assert (cohort_path.parent / "meshes" / "patient_rg_CN.ply").is_file()
+    assert sorted(p.name for p in (tmp_path / "scans").iterdir()) == ["patient.ply"]
+
+    loaded = client.post("/api/cohort/load", json={"path": str(cohort_path)}).json()
+    assert loaded["rows"][0]["nicp_mesh_path"] == str(cohort_path.parent / "meshes" / "patient_rg_CN.ply")
+
+
+def test_save_cohort_without_a_fit_makes_the_new_cohort_folder(client, landmarks_payload, tmp_path):
+    import shutil
+
+    tmp_mesh = tmp_path / "patient.ply"
+    shutil.copy(TEMPLATE_PATH, tmp_mesh)
+    session_id = client.post("/api/sessions/from-paths", json={"paths": [str(tmp_mesh)]}).json()["session_id"]
+    assert _clip_and_run(client, session_id, {"target": "cranium", "landmarks": landmarks_payload}) == "done"
+
+    cohort_path = tmp_path / "cohort_abc" / "cohort_abc.xlsx"
+    response = client.post(
+        f"/api/sessions/{session_id}/save/cohort",
+        json={"metadata": {"file_name": "patient.ply"}, "cohort_xlsx_path": str(cohort_path)},
+    )
+    assert response.status_code == 200, response.text
+    assert len(_read_xlsx_rows(cohort_path.read_bytes())) == 1
+    assert _read_xlsx_rows(_id_mapping_path(cohort_path).read_bytes())[0]["nicp_mesh_path"] in ("", None)
+    assert not (cohort_path.parent / "meshes").exists()
+
+
+def test_save_cohort_needs_a_cohort_file(client, landmarks_payload, tmp_path):
+    import shutil
+
+    tmp_mesh = tmp_path / "patient.ply"
+    shutil.copy(TEMPLATE_PATH, tmp_mesh)
+    session_id = client.post("/api/sessions/from-paths", json={"paths": [str(tmp_mesh)]}).json()["session_id"]
+    assert _clip_and_run(client, session_id, {"target": "cranium", "landmarks": landmarks_payload}) == "done"
+    assert client.post(f"/api/sessions/{session_id}/save/cohort", json={}).status_code == 400
+
+
 def test_save_analysis_cohort_xlsx_nicp_mesh_path_blank_without_a_fit(client, landmarks_payload, tmp_path):
     import shutil
 

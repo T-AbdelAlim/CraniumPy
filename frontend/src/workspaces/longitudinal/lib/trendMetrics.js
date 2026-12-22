@@ -1,3 +1,4 @@
+import { CATEGORICAL, MEASUREMENT_COLORS, OKABE_ITO, hex } from "../../../lib/dataColors.js";
 // the metric catalog for the Trends tab's "measurements over time" chart -
 // every scalar field group_measurements_response (api/routers/
 // _group_measurements.py) can carry, grouped the same way AnalysisPanel.jsx
@@ -48,33 +49,18 @@ export const TREND_METRIC_GROUPS = [
 export const ALL_TREND_METRICS = TREND_METRIC_GROUPS.flatMap((g) => g.metrics);
 
 // per-metric colors, keyed by position across the flattened catalog above -
-// the first 3 reuse this app's own --hc/--bpd/--ofd hex values (see
-// index.css) so HC/BPD/OFD read exactly like they do everywhere else in the
-// app; the rest are a plain qualitative palette, cycled if more metrics are
-// selected than colors (20 metrics total above, all distinct here, so this
-// only ever cycles for a hypothetical future addition to the catalog).
+// the first ones are HC/BPD/OFD's own colours (depth, breadth, cephalic
+// index, circumference) so they read exactly like they do everywhere else;
+// the rest cycle through the categorical data colours (lib/dataColors.js).
+// with more metrics on screen than there are distinguishable colours, the
+// legend's labels tell them apart.
 const TREND_METRIC_COLOR_PALETTE = [
-  "#16a34a", // --ofd - depth_mm
-  "#2563eb", // --bpd - breadth_mm
-  "#86d2ee", // cephalic_index
-  "#d1453d", // --hc - circumference_cm
-  "#1f8fc7", // mesh_volume_cc
-  "#e1f4fc", // frontal_bossing angle
-  "#5b75d6", // asymmetry index
-  "#b8c2e8", // metopic frontal angle
-  "#4fb6dd", // forehead width
-  "#9aa7d6", // midline curvature concentration
-  "#2a7fb0", // midline max curvature
-  "#c9ecf8", // ridge protrusion
-  "#3d58c4", // ridge area
-  "#a7dcf2", // ridge area normalized
-  "#7684b0", // left temporal hollowing
-  "#5fc1e6", // right temporal hollowing
-  "#d4dbf2", // mean temporal hollowing
-  "#1a6a96", // left max temporal depth
-  "#8fa0e0", // right max temporal depth
-  "#bfe6f6", // parabolic deviation index
-];
+  MEASUREMENT_COLORS.ofd,
+  MEASUREMENT_COLORS.bpd,
+  OKABE_ITO.orange,
+  MEASUREMENT_COLORS.hc,
+  ...CATEGORICAL,
+].map(hex);
 
 export function trendMetricColor(metricId) {
   const index = ALL_TREND_METRICS.findIndex((m) => m.id === metricId);

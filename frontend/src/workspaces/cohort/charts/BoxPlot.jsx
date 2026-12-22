@@ -4,7 +4,7 @@ import { describe } from "../lib/stats.js";
 // Q1-Q3 box, whiskers to min/max (no separate outlier handling - a cohort
 // this size doesn't need it, and a stray extreme value is exactly the kind
 // of thing worth seeing on the chart rather than hidden as an "outlier").
-export default function BoxPlot({ groups, color = "var(--primary)", height = 200 }) {
+export default function BoxPlot({ groups, color = "var(--data-single)", height = 200 }) {
   const labels = Object.keys(groups).filter((label) => groups[label].length > 0);
   if (labels.length === 0) return <p className="hint">Not enough numeric data to plot.</p>;
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadCohortFile, loadDemoCohort, loadFacialMeasurements, uploadCohortFile } from "../../api/cohort.js";
 import { isDesktopApp, pickExcelFileNative } from "../../lib/desktop.js";
+import { canUseLocalFolder, pickCohortFolder } from "../../lib/localFolder.js";
 import { parseFormula, formulaColumns, evaluateFormula } from "./lib/safeFormula.js";
 import { applyFilters } from "./lib/stats.js";
 import FilterBar from "./FilterBar.jsx";
@@ -144,6 +145,10 @@ export default function CohortWorkspace({ onSnapshotChange, initialSnapshot }) {
   // report yet, and setting a "loading..." message here would leave it
   // stuck on screen if the user cancels the OS file dialog).
   async function handleLoadFile() {
+    if (canUseLocalFolder()) {
+      await handleOpenFolder();
+      return;
+    }
     if (!isDesktopApp()) {
       fileInputRef.current.click();
       return;
@@ -158,6 +163,27 @@ export default function CohortWorkspace({ onSnapshotChange, initialSnapshot }) {
       }
       applyLoaded(await loadCohortFile(path));
       setCohortPath(path);
+    } catch (err) {
+      setLoadStatus(`failed to load: ${err.message}`);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // browser (Chrome/Edge): the cohort's own folder on this computer, read
+  // in this tab - so the id-mapping file and the meshes folder next to the
+  // spreadsheet work as on desktop (mean shape, attaching measurements)
+  async function handleOpenFolder() {
+    setLoading(true);
+    setLoadStatus("opening...");
+    try {
+      const picked = await pickCohortFolder(false);
+      if (!picked) {
+        setLoadStatus("");
+        return;
+      }
+      applyLoaded(await loadCohortFile(picked.path));
+      setCohortPath(picked.path);
     } catch (err) {
       setLoadStatus(`failed to load: ${err.message}`);
     } finally {
@@ -287,8 +313,13 @@ export default function CohortWorkspace({ onSnapshotChange, initialSnapshot }) {
             NICP-fitted patients.
           </p>
           <button type="button" onClick={handleLoadFile} disabled={loading}>
-            load cohort file...
+            {canUseLocalFolder() ? "open cohort folder..." : "load cohort file..."}
           </button>
+          {canUseLocalFolder() && (
+            <button type="button" className="button-subtle" onClick={() => fileInputRef.current.click()} disabled={loading}>
+              load just a cohort spreadsheet...
+            </button>
+          )}
           <button type="button" className="button-subtle" onClick={handleLoadDemo} disabled={loading}>
             load demo cohort (150 synthetic patients)
           </button>

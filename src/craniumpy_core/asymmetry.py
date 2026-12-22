@@ -2,7 +2,7 @@
 
 ported from gui_methods.py's mirror_mesh/compute_asymmetry_heatmap/
 calculate_sum/calculate_asymmetry, old repo. swapped out menpo3d's
-VTKClosestPointLocator for trimesh.proximity.closest_point - does the same
+VTKClosestPointLocator for a closest point search (proximity.closest_point) - does the same
 thing (real closest point on the surface, not just nearest vertex) and drops
 the whole menpo/menpo3d/mayavi/traits dependency chain, which was a lot of
 weight for one function call. also reusing registration.rigid.procrustes_icp
@@ -30,6 +30,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from .proximity import closest_point
 from .registration.rigid import procrustes_icp
 from .remesh import resample_mesh
 
@@ -114,7 +115,7 @@ def _closest_on_aligned_mirror(mesh: trimesh.Trimesh) -> tuple[np.ndarray, np.nd
     aligned_mirror = trimesh.Trimesh(vertices=aligned_vertices, faces=mirrored.faces, process=False)
 
     original_points = np.asarray(mesh.vertices)
-    closest_points, _, _ = trimesh.proximity.closest_point(aligned_mirror, original_points)
+    closest_points, _, _ = closest_point(aligned_mirror, original_points)
     return original_points, closest_points
 
 

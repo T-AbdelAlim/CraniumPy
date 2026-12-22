@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { GUIDE_COLOR, GUIDE_COLOR_LIGHT, OKABE_ITO } from "../lib/dataColors.js";
 
 // forehead-bulge angle, live on the mesh - the Analysis workspace's frontal
 // bossing visualization, sibling to measurementsLayer.js/metopicOverlay.js.
@@ -11,7 +12,7 @@ import * as THREE from "three";
 // default palette - overridable per call (see addFrontalBossingOverlay's
 // colors param) so the Longitudinal workspace can draw two timepoints'
 // profiles in two distinct, legend-matched palettes in the same viewer.
-const DEFAULT_FRONTAL_BOSSING_COLORS = { profile: 0xb6c3e2, angle: 0x86d2ee, reference: 0x7684b0 };
+const DEFAULT_FRONTAL_BOSSING_COLORS = { profile: GUIDE_COLOR_LIGHT, angle: OKABE_ITO.skyBlue, reference: GUIDE_COLOR };
 
 function toVec3(p) {
   return new THREE.Vector3(p.x, p.y, p.z);

@@ -1,19 +1,26 @@
+import { CATEGORICAL, GUIDE_COLOR, GUIDE_COLOR_LIGHT, MEASUREMENT_COLORS, OKABE_ITO, hex } from "../../../lib/dataColors.js";
+
 // per-slot palette for the Longitudinal workspace - each timepoint gets its
 // own colour family so its 3D overlays (HC ring/BPD/OFD, metopic contour,
 // frontal bossing profile) and its legend swatch all read as the same
-// "thing" across the comparison, distinct from every other slot's. all
-// drawn from the Erasmus MC blues (navy, light blue, accent) and their
-// tints/shades; slots past six repeat.
-const PALETTE = [
+// "thing" across the comparison, distinct from every other slot's. one
+// categorical data colour per slot (see lib/dataColors.js), with a lighter
+// and a darker shade of it; slots past the list repeat.
+function shade(value, toward, amount) {
+  const mix = (shift) => {
+    const c = (value >> shift) & 255;
+    return Math.round(c + (toward - c) * amount);
+  };
+  return (mix(16) << 16) | (mix(8) << 8) | mix(0);
+}
+
+const PALETTE = CATEGORICAL.map((color, index) =>
   // the baseline keeps the single-patient view's own measurement colours, so
   // the two read the same; later timepoints use one shade family each
-  { swatch: "#86d2ee", hc: 0xd1453d, bpd: 0x2563eb, ofd: 0x16a34a },
-  { swatch: "#1f8fc7", hc: 0x1f8fc7, bpd: 0x5fb3d9, ofd: 0x15688f },
-  { swatch: "#e1f4fc", hc: 0xe1f4fc, bpd: 0xbfe6f6, ofd: 0x9fd2ea },
-  { swatch: "#5b75d6", hc: 0x5b75d6, bpd: 0x8fa0e0, ofd: 0x3d58c4 },
-  { swatch: "#b8c2e8", hc: 0xb8c2e8, bpd: 0xd4dbf2, ofd: 0x9aa7d6 },
-  { swatch: "#4fb6dd", hc: 0x4fb6dd, bpd: 0x86d2ee, ofd: 0x2a7fb0 },
-];
+  index === 0
+    ? { swatch: hex(color), ...MEASUREMENT_COLORS }
+    : { swatch: hex(color), hc: color, bpd: shade(color, 255, 0.45), ofd: shade(color, 0, 0.35) },
+);
 
 export function slotColor(index) {
   return PALETTE[index % PALETTE.length];
@@ -34,12 +41,12 @@ export function measurementsColors(index) {
 // rather than needing a separate hand-picked palette per overlay.
 export function metopicColors(index) {
   const { hc, bpd, ofd } = slotColor(index);
-  return { contour: 0x3a3a3a, parabola: bpd, central: hc, temporal: ofd, frontalAngle: bpd, midline: 0x999999 };
+  return { contour: GUIDE_COLOR, parabola: bpd, central: hc, temporal: ofd, frontalAngle: bpd, midline: GUIDE_COLOR_LIGHT };
 }
 
 export function frontalBossingColors(index) {
   const { hc, bpd } = slotColor(index);
-  return { profile: 0x999999, angle: bpd, reference: hc };
+  return { profile: GUIDE_COLOR_LIGHT, angle: bpd, reference: hc };
 }
 
 // 5 maximally-distinct colors for the Correspondence tab's "check
@@ -49,4 +56,4 @@ export function frontalBossingColors(index) {
 // the same color on every mesh it's shown on, so a mismatched
 // correspondence (the same color landing somewhere totally different)
 // jumps out immediately.
-export const CORRESPONDENCE_MARKER_COLORS = [0x86d2ee, 0x1f8fc7, 0xe1f4fc, 0x5b75d6, 0xb8c2e8];
+export const CORRESPONDENCE_MARKER_COLORS = [OKABE_ITO.orange, OKABE_ITO.blue, OKABE_ITO.green, OKABE_ITO.vermillion, OKABE_ITO.purple];

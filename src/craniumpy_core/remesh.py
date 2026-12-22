@@ -230,10 +230,14 @@ def keep_largest_component(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     resample happens to hide this by accident (quadric decimation merges
     small fragments back into the main body as a side effect), so it only
     shows up with resampling off."""
-    components = mesh.split(only_watertight=False)
+    # what split() does, minus building a mesh for every piece - on a
+    # full-resolution scan with many small fragments that took most of a GB
+    components = trimesh.graph.connected_components(
+        edges=mesh.face_adjacency, nodes=np.arange(len(mesh.faces)), min_len=1
+    )
     if len(components) <= 1:
         return mesh
-    return max(components, key=lambda c: len(c.faces))
+    return mesh.submesh([max(components, key=len)], only_watertight=False)[0]
 
 
 def keep_component_at(mesh: trimesh.Trimesh, point) -> trimesh.Trimesh:
@@ -438,6 +442,20 @@ def _edge_groups(faces: np.ndarray, n_vertices: int) -> tuple[np.ndarray, np.nda
     return edges, boundary, pairs
 
 
+def _largest_piece(vertices: np.ndarray, faces: np.ndarray, pairs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """keep_largest_component on plain arrays: the same pieces in the same
+    order (pairs // 3 is exactly the face adjacency split() walks), cut out
+    the way submesh() does it - without a mesh object per call, whose
+    reference cycles held on to a few hundred MB each until python's
+    garbage collector got round to them"""
+    components = trimesh.graph.connected_components(edges=pairs // 3, nodes=np.arange(len(faces)), min_len=1)
+    if len(components) <= 1:
+        return vertices, faces
+    kept = faces[max(components, key=len)]
+    used, inverse = np.unique(kept.reshape(-1), return_inverse=True)
+    return vertices[used], inverse.reshape(-1, 3).astype(np.int64)
+
+
 def _single_component(n_faces: int, pairs: np.ndarray) -> bool:
     """whether every face is reachable from every other through a shared
     edge - the same face adjacency trimesh's split() walks (an edge used by
@@ -519,9 +537,7 @@ def clean_boundary(
         faces = inverse.reshape(-1, 3)
         groups = _edge_groups(faces, len(vertices))
         if not _single_component(len(faces), groups[2]):
-            kept = keep_largest_component(trimesh.Trimesh(vertices=vertices, faces=faces, process=False))
-            vertices = np.array(kept.vertices, dtype=np.float64)
-            faces = np.array(kept.faces, dtype=np.int64)
+            vertices, faces = _largest_piece(vertices, faces, groups[2])
             groups = None
     return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
 

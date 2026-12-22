@@ -1,8 +1,6 @@
 // single source of truth for landmark identity - names, order, anatomical
-// descriptions, and colors. the color values here have to match the
-// --landmark-* custom properties in index.css by hand (Three.js materials
-// need a JS hex number, CSS needs a hex string) - same duplication legacy
-// had, same fix (a comment in each file pointing at the other).
+// descriptions, and colors (those live with the other data colours in
+// dataColors.js; index.css's --landmark-* properties have to match them).
 export const LANDMARK_NAMES = ["sellion", "left_tragus", "right_tragus"];
 
 // optional 4th point (cranium target only) - an alternate anchor (e.g.
@@ -11,12 +9,7 @@ export const LANDMARK_NAMES = ["sellion", "left_tragus", "right_tragus"];
 // pipeline.analyze_cranial for why these are two different knobs.
 export const ALT_FRONTAL_NAME = "alt_frontal";
 
-export const LANDMARK_COLORS = {
-  sellion: 0x1a4922,
-  left_tragus: 0x8b0002,
-  right_tragus: 0x08457c,
-  alt_frontal: 0x2a4d80,
-};
+export { LANDMARK_COLORS } from "./dataColors.js";
 
 export const LANDMARK_LABELS = {
   sellion: "sellion",

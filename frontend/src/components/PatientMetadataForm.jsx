@@ -58,6 +58,7 @@ export default function PatientMetadataForm({
   metadata,
   onFieldChange,
   isDesktop,
+  cohortInBrowser,
   cohortMode,
   cohortPath,
   onCohortModeChange,
@@ -308,7 +309,7 @@ export default function PatientMetadataForm({
         />
       </label>
 
-      {isDesktop ? (
+      {isDesktop || cohortInBrowser ? (
         <div className="cohort-control">
           <p className="hint">add this export's row to a cohort spreadsheet:</p>
           <label className="checkbox">
@@ -327,7 +328,7 @@ export default function PatientMetadataForm({
               checked={cohortMode === "create"}
               onChange={() => onCohortModeChange("create")}
             />
-            create new cohort file...
+            {isDesktop ? "create new cohort file..." : "create new cohort in a folder..."}
           </label>
           <label className="checkbox">
             <input
@@ -336,14 +337,17 @@ export default function PatientMetadataForm({
               checked={cohortMode === "append"}
               onChange={() => onCohortModeChange("append")}
             />
-            add to existing cohort file...
+            {isDesktop ? "add to existing cohort file..." : "add to an existing cohort folder..."}
           </label>
           {cohortPath && <p className="hint">cohort file: {cohortPath}</p>}
+          {cohortInBrowser && (
+            <p className="hint">the cohort stays in the folder you pick on this computer - nothing is uploaded</p>
+          )}
         </div>
       ) : (
         <p className="hint">
-          cohort spreadsheet accumulation needs the desktop app - a browser download can't append to a file on its
-          own.
+          adding exports to a cohort spreadsheet needs the desktop app, or Chrome or Edge - the browsers that can
+          write to a folder on this computer.
         </p>
       )}
     </div>

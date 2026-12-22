@@ -13,7 +13,7 @@
 // container's aspect ratio via CSS instead means the one scale factor left
 // (uniform, via "meet") already fills the width on its own, with nothing
 // left to stretch non-uniformly for.
-export default function Histogram({ bins, color = "var(--primary)" }) {
+export default function Histogram({ bins, color = "var(--data-single)" }) {
   if (!bins || bins.length === 0) return <p className="hint">Not enough numeric data to plot.</p>;
 
   const width = 900;

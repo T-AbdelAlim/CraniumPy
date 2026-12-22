@@ -29,9 +29,9 @@ from matplotlib.figure import Figure
 from matplotlib.image import imread
 from PIL import Image
 
-HEATMAP_CMAP = "bwr"  # as in the viewer
+from api import figure_colors as fc
 
-MESH_COLOR = np.array(to_rgb("#e8d9c0"))  # the viewer's own mesh colour (three/meshDisplay.js)
+MESH_COLOR = np.array(to_rgb(fc.MESH))  # the viewer's own mesh colour (three/meshDisplay.js)
 BACKGROUND = "white"
 LIGHT = np.array([-0.35, 0.45, 1.0]) / np.linalg.norm([-0.35, 0.45, 1.0])
 AMBIENT = 0.38
@@ -48,8 +48,16 @@ def _face_light(mesh: trimesh.Trimesh) -> np.ndarray:
     return AMBIENT + (1.0 - AMBIENT) * np.abs(np.asarray(mesh.face_normals) @ LIGHT)
 
 
+def heatmap_cmap(vrange: tuple[float, float]):
+    """as in the viewer: the diverging blue - neutral - red scale for a range
+    with values on both sides of 0, viridis for one that's all distances
+    (one sign only)"""
+    low, high = vrange
+    return fc.DIVERGING if low < 0 < high else fc.SEQUENTIAL
+
+
 def heatmap_norm(vrange: tuple[float, float]) -> Normalize:
-    """the colour scale of a (low, high) mm range: white at 0 whenever the
+    """the colour scale of a (low, high) mm range: neutral at 0 whenever the
     range spans it (blue below, red above, each side stretched to its own
     end), a plain linear scale otherwise."""
     low, high = vrange
@@ -64,7 +72,7 @@ def _measurement_overlays(ax, measurements, result) -> None:
     points = result.landmark_points
     color_of_point: dict[str, str] = {}
     for m in measurements:
-        color = m.color or "#4ade80"
+        color = m.color or fc.GREEN
         raw = [points[pid] for pid in m.point_ids if pid in points]
         for pid in m.point_ids:
             color_of_point.setdefault(pid, color)
@@ -171,7 +179,7 @@ def asymmetry_figures(
                 d[faces[region.full_faces]].mean(axis=1),
                 (region.part_bary.mean(axis=1) * d[faces[region.part_faces]]).sum(axis=1),
             ])
-            rgb = colormaps[HEATMAP_CMAP](heatmap_norm(vrange)(np.clip(value, *vrange)))[:, :3]
+            rgb = colormaps.get_cmap(heatmap_cmap(vrange))(heatmap_norm(vrange)(np.clip(value, *vrange)))[:, :3]
             _draw_triangles(ax, region.triangles(mesh), np.clip(rgb * light[owner, None], 0.0, 1.0), zorder=2)
             if outline_color and len(region.curve) >= 3:
                 xy = np.vstack([region.curve[:, :2], region.curve[:1, :2]])
@@ -196,7 +204,7 @@ def _image_png(image: Image.Image, dpi: int) -> bytes:
 
 
 def _colorbar(fig, cax, vrange: tuple[float, float], fontsize: int) -> None:
-    bar = fig.colorbar(ScalarMappable(norm=heatmap_norm(vrange), cmap=HEATMAP_CMAP), cax=cax)
+    bar = fig.colorbar(ScalarMappable(norm=heatmap_norm(vrange), cmap=heatmap_cmap(vrange)), cax=cax)
     bar.set_label("mm", fontsize=fontsize)
     bar.ax.tick_params(labelsize=fontsize - 1)
 

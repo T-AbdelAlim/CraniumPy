@@ -1,12 +1,13 @@
 import * as THREE from "three";
+import { KEEP_COLOR, REMOVE_COLOR } from "../lib/dataColors.js";
 
 // the areas "find protrusions" came up with, painted on the aligned mesh so
 // they can be checked before anything is removed. the triangles come from
 // the backend (POST /api/sessions/{id}/protrusions), in the same frame as
 // the mesh on screen. red goes, yellow stays.
 
-const SELECTED_COLOR = 0xd1453d; // --danger
-const UNSELECTED_COLOR = 0xe3c35a; // --warning
+const SELECTED_COLOR = REMOVE_COLOR;
+const UNSELECTED_COLOR = KEEP_COLOR;
 
 export function addProtrusions(sceneBag, areas) {
   const root = new THREE.Group();

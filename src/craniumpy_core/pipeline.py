@@ -51,6 +51,7 @@ from .craniometrics import (
     hc_slice_polygon,
     slice_center_of_mass,
 )
+from .proximity import closest_point
 from .registration.nicp import register_template
 from .registration.rigid import RigidTransform, landmark_align, procrustes_fit
 from .remesh import (
@@ -313,9 +314,57 @@ def region_crop(
     tight enough that the center of mass and the head circumference height
     can't be read off it anymore, so it always goes together with a light
     copy of the whole head (the overview in register)."""
+    landmarks = np.asarray(landmarks, dtype=np.float64)
+    region = (landmarks, target, alt_frontal_landmark, sphere_center_offset, sphere_radius)
+    # both cuts below work face by face, so everything well outside the
+    # region can go first - a face reaching into it has all its corners
+    # within one edge length of it. saves most of the memory on a scan of
+    # millions of faces.
+    near = _region_keep(np.asarray(mesh.vertices), *region, margin + _longest_edge(mesh) + 1.0)
+    mesh = _faces_touching(mesh, near)
     mesh = rough_bounding_clip(mesh, landmarks, alt_frontal_landmark=alt_frontal_landmark)
     points = np.asarray(mesh.vertices)
-    landmarks = np.asarray(landmarks, dtype=np.float64)
+    keep = _region_keep(points, *region, margin)
+
+    faces = np.asarray(mesh.faces)
+    faces = faces[keep[faces].all(axis=1)]
+    if len(faces) == 0:
+        raise ValueError("no surface around the landmarks - check that they are on the head")
+    used, index = np.unique(faces, return_inverse=True)
+    return trimesh.Trimesh(vertices=points[used], faces=index.reshape(-1, 3), process=False)
+
+
+def _longest_edge(mesh: trimesh.Trimesh, chunk: int = 500_000) -> float:
+    points, faces = np.asarray(mesh.vertices), np.asarray(mesh.faces)
+    longest = 0.0
+    for start in range(0, len(faces), chunk):
+        corners = points[faces[start : start + chunk]]
+        edges = corners - np.roll(corners, 1, axis=1)
+        longest = max(longest, float(np.sqrt(np.einsum("ijk,ijk->ij", edges, edges).max())))
+    return longest
+
+
+def _faces_touching(mesh: trimesh.Trimesh, vertex_mask: np.ndarray) -> trimesh.Trimesh:
+    """the faces with at least one corner in vertex_mask, vertices in their
+    original order"""
+    faces = np.asarray(mesh.faces)
+    faces = faces[vertex_mask[faces].any(axis=1)]
+    used = np.unique(faces)
+    return trimesh.Trimesh(
+        vertices=np.asarray(mesh.vertices)[used], faces=np.searchsorted(used, faces), process=False
+    )
+
+
+def _region_keep(
+    points: np.ndarray,
+    landmarks: np.ndarray,
+    target: AnalysisTarget,
+    alt_frontal_landmark: np.ndarray | None,
+    sphere_center_offset,
+    sphere_radius: float | None,
+    margin: float,
+) -> np.ndarray:
+    """which points lie within margin mm of what cranial_clip/facial_clip keep"""
     frames = [landmarks]
     if target == "cranium" and alt_frontal_landmark is not None:
         frames.append(np.array([alt_frontal_landmark, landmarks[1], landmarks[2]], dtype=np.float64))
@@ -343,13 +392,7 @@ def region_crop(
             normal, origin = landmark_plane(marks)
             above = (at - origin) @ normal
         keep |= (above > -margin) & (np.linalg.norm(at - center, axis=1) < radius + margin)
-
-    faces = np.asarray(mesh.faces)
-    faces = faces[keep[faces].all(axis=1)]
-    if len(faces) == 0:
-        raise ValueError("no surface around the landmarks - check that they are on the head")
-    used, index = np.unique(faces, return_inverse=True)
-    return trimesh.Trimesh(vertices=points[used], faces=index.reshape(-1, 3), process=False)
+    return keep
 
 
 def clip_region(
@@ -987,7 +1030,7 @@ def measure_cranial(
     to_transform = (
         np.vstack([sellion_hc_polygon, sellion_bpd_ofd_points]) if sellion_hc_polygon is not None else sellion_bpd_ofd_points
     )
-    transformed, _, _ = trimesh.proximity.closest_point(display_mesh, to_display(to_transform))
+    transformed, _, _ = closest_point(display_mesh, to_display(to_transform))
     if sellion_hc_polygon is not None:
         display_hc_polygon = transformed[: len(sellion_hc_polygon)]
         display_bpd_ofd_points = transformed[len(sellion_hc_polygon) :]
@@ -1009,7 +1052,7 @@ def measure_cranial(
     # the reported one.
     if bossing is not None:
         bossing_points = np.vstack([bossing.sellion[np.newaxis, :], bossing.frontal_point[np.newaxis, :], bossing.profile])
-        transformed_bossing, _, _ = trimesh.proximity.closest_point(display_mesh, to_display(bossing_points))
+        transformed_bossing, _, _ = closest_point(display_mesh, to_display(bossing_points))
         display_bossing = FrontalBossingResult(
             angle_deg=bossing.angle_deg,
             sellion=transformed_bossing[0],

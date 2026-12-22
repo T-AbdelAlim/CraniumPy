@@ -884,7 +884,7 @@ class FacialMeasurementDef(BaseModel):
     type: Literal["linear", "angular", "area", "asymmetry"]
     point_ids: list[str]
     geodesic: bool = False  # linear only; ignored for angular/area/asymmetry
-    color: str = "#4ade80"  # hex, e.g. "#4ade80"
+    color: str = "#009e73"  # hex, e.g. "#009e73"
     # asymmetry only: which half of the face the outlined region is measured
     # on - the patient's "right" (x < 0 on the face template) or "left"
     side: Literal["left", "right"] | None = None

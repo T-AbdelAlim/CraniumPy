@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { SELECTED_COLOR, UNSELECTED_COLOR } from "../lib/dataColors.js";
 
 // draws what "preprocess mesh" is about to cut away, on the registered mesh,
 // so the choice of region is made looking at the actual geometry rather than
@@ -17,8 +18,6 @@ import * as THREE from "three";
 // piece of the preview the user can actually move and resize (see
 // setClipPreviewSphere), which only makes sense for the active region.
 
-const SELECTED_COLOR = 0x86d2ee; // Erasmus MC light blue
-const UNSELECTED_COLOR = 0x7684b0;
 
 // the boundary plane is the region's actual edge, so it gets real presence;
 // the trim sphere only strips stray scan junk and stays faint. all of it

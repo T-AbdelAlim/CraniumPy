@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { MESH_COLOR } from "../lib/dataColors.js";
 
 export function loadGlb(gltfLoader, url) {
   return new Promise((resolve, reject) => {
@@ -7,7 +8,7 @@ export function loadGlb(gltfLoader, url) {
 }
 
 export function plainMaterial() {
-  return new THREE.MeshStandardMaterial({ color: 0xe8d9c0, side: THREE.DoubleSide, roughness: 0.85, metalness: 0.0 });
+  return new THREE.MeshStandardMaterial({ color: MESH_COLOR, side: THREE.DoubleSide, roughness: 0.85, metalness: 0.0 });
 }
 
 // disposes an object's geometries/materials/textures - used both when

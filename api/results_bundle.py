@@ -42,6 +42,7 @@ from craniumpy_core import __version__
 from craniumpy_core.asymmetry import AsymmetryResult
 from craniumpy_core.cohort import GroupMeasurements, SagittalMidlineBand, SpreadBand
 from craniumpy_core.metopic import MetopicResult
+from api import figure_colors as fc
 from api.schemas import TrendsChartSeries
 
 
@@ -153,7 +154,7 @@ def _draw_measurements(
         inner_x, inner_z = spread_band.inner[:, 0], spread_band.inner[:, 2]
         ax.fill(
             np.concatenate([outer_x, inner_x[::-1]]), np.concatenate([outer_z, inner_z[::-1]]),
-            color="#d1453d", alpha=0.5, linewidth=0, label="+/-1 SD across group",
+            color=fc.HC, alpha=0.5, linewidth=0, label="+/-1 SD across group",
         )
         # a real inter-patient radius SD is often only ~1-2mm against an
         # ~80mm mean radius - true to scale, that's sub-pixel at any normal
@@ -166,25 +167,25 @@ def _draw_measurements(
         # the underlying spread is bigger than it is (the fill itself, and
         # the numbers in the report/UI, are still drawn to true scale).
         ax.plot(
-            np.append(outer_x, outer_x[0]), np.append(outer_z, outer_z[0]), color="#d1453d", linewidth=2.2, alpha=0.8
+            np.append(outer_x, outer_x[0]), np.append(outer_z, outer_z[0]), color=fc.HC, linewidth=2.2, alpha=0.8
         )
         ax.plot(
-            np.append(inner_x, inner_x[0]), np.append(inner_z, inner_z[0]), color="#d1453d", linewidth=2.2, alpha=0.8
+            np.append(inner_x, inner_x[0]), np.append(inner_z, inner_z[0]), color=fc.HC, linewidth=2.2, alpha=0.8
         )
 
     if polygon is not None and len(polygon) > 2:
         closed = np.vstack([polygon, polygon[0]])
-        ax.plot(closed[:, 0], closed[:, 2], color="#d1453d", linewidth=2, label="HC slice")
+        ax.plot(closed[:, 0], closed[:, 2], color=fc.HC, linewidth=2, label="HC slice")
 
     ax.plot(
         [measurements.lh_opt[0], measurements.rh_opt[0]],
         [measurements.lh_opt[2], measurements.rh_opt[2]],
-        color="#2563eb", linewidth=1.5, linestyle="--", marker="o", markersize=4, label="BPD (breadth)",
+        color=fc.BPD, linewidth=1.5, linestyle="--", marker="o", markersize=4, label="BPD (breadth)",
     )
     ax.plot(
         [measurements.occ_opt[0], measurements.front_opt[0]],
         [measurements.occ_opt[2], measurements.front_opt[2]],
-        color="#16a34a", linewidth=1.5, linestyle="--", marker="o", markersize=4, label="OFD (depth)",
+        color=fc.OFD, linewidth=1.5, linestyle="--", marker="o", markersize=4, label="OFD (depth)",
     )
 
     ax.set_aspect("equal")
@@ -207,7 +208,7 @@ def _draw_measurements(
         fig, rect, 0.5, 0.02,
         "OFD = occipitofrontal diameter (depth)   BPD = biparietal diameter (breadth)   "
         "CI = cephalic index   HC = head circumference",
-        ha="center", va="bottom", fontsize=6, color="#666666",
+        ha="center", va="bottom", fontsize=6, color=fc.CAPTION,
     )
 
 
@@ -381,11 +382,11 @@ def _draw_asymmetry(
     cax = fig.add_axes(_sub(rect, 0.86, 0.14, 0.035, 0.74))
 
     triangulation = Triangulation(vertices[:, horizontal_idx], vertices[:, vertical_idx], faces)
-    mesh_plot = ax.tripcolor(triangulation, heatmap, cmap="bwr", vmin=-max_abs, vmax=max_abs, shading="gouraud")
+    mesh_plot = ax.tripcolor(triangulation, heatmap, cmap=fc.DIVERGING, vmin=-max_abs, vmax=max_abs, shading="gouraud")
 
     if show_silhouette:
         silhouette = _silhouette_polygon(vertices[:, [horizontal_idx, vertical_idx]])
-        ax.plot(silhouette[:, 0], silhouette[:, 1], color="#999999", linewidth=0.8, zorder=3)
+        ax.plot(silhouette[:, 0], silhouette[:, 1], color=fc.GUIDE_LIGHT, linewidth=0.8, zorder=3)
 
     if view == "sagittal":
         ax.invert_xaxis()
@@ -428,9 +429,9 @@ def distance_heatmap_figure_png(
     cax = fig.add_axes((0.86, 0.17, 0.035, 0.68))
 
     triangulation = Triangulation(vertices[:, 0], vertices[:, 1], faces)
-    mesh_plot = ax.tripcolor(triangulation, heatmap, cmap="bwr", vmin=-max_abs, vmax=max_abs, shading="gouraud")
+    mesh_plot = ax.tripcolor(triangulation, heatmap, cmap=fc.DIVERGING, vmin=-max_abs, vmax=max_abs, shading="gouraud")
     silhouette = _silhouette_polygon(vertices[:, [0, 1]])
-    ax.plot(silhouette[:, 0], silhouette[:, 1], color="#999999", linewidth=0.8, zorder=3)
+    ax.plot(silhouette[:, 0], silhouette[:, 1], color=fc.GUIDE_LIGHT, linewidth=0.8, zorder=3)
 
     ax.set_aspect("equal")
     ax.set_xlabel("x (mm)")
@@ -439,7 +440,7 @@ def distance_heatmap_figure_png(
     fig.colorbar(mesh_plot, cax=cax, label=f"distance to {label_b} (mm)")
     fig.text(
         0.46, 0.03, f"red: {label_a} sits outward of {label_b}   blue: inward",
-        ha="center", va="bottom", fontsize=7, color="#666666",
+        ha="center", va="bottom", fontsize=7, color=fc.CAPTION,
     )
     buf = io.BytesIO()
     canvas.print_png(buf)
@@ -497,31 +498,31 @@ def _draw_metopic(fig: Figure, rect, metopic: MetopicResult, spread_band: Spread
     if spread_band is not None:
         ax_main.fill_between(
             spread_band.mean[:, 0], spread_band.inner[:, 2], spread_band.outer[:, 2],
-            color="#3a3a3a", alpha=0.5, linewidth=0, label="+/-1 SD across group",
+            color=fc.GUIDE, alpha=0.5, linewidth=0, label="+/-1 SD across group",
         )
         # see _draw_measurements' own comment on the matching HC-ring band -
         # a deliberately bold boundary stroke keeps a real but small band
         # visible either side of the forehead-contour line drawn over it
         # just below, in the same color, rather than the two becoming
         # indistinguishable.
-        ax_main.plot(spread_band.mean[:, 0], spread_band.inner[:, 2], color="#3a3a3a", linewidth=2.2, alpha=0.8)
-        ax_main.plot(spread_band.mean[:, 0], spread_band.outer[:, 2], color="#3a3a3a", linewidth=2.2, alpha=0.8)
+        ax_main.plot(spread_band.mean[:, 0], spread_band.inner[:, 2], color=fc.GUIDE, linewidth=2.2, alpha=0.8)
+        ax_main.plot(spread_band.mean[:, 0], spread_band.outer[:, 2], color=fc.GUIDE, linewidth=2.2, alpha=0.8)
 
-    ax_main.plot(x, z, color="#3a3a3a", linewidth=1.5, label="forehead contour")
-    ax_main.plot(x_fit, z_fit, color="#2563eb", linewidth=1.5, linestyle="--", label="ideal (parabola)")
-    ax_main.axvline(0, color="#999999", linewidth=1, linestyle=":", label="midline")
+    ax_main.plot(x, z, color=fc.GUIDE, linewidth=1.5, label="forehead contour")
+    ax_main.plot(x_fit, z_fit, color=fc.BPD, linewidth=1.5, linestyle="--", label="ideal (parabola)")
+    ax_main.axvline(0, color=fc.GUIDE_LIGHT, linewidth=1, linestyle=":", label="midline")
 
     if central.any():
         ax_main.fill_between(x[central], z[central], metopic.parabola_a * x[central] ** 2 + metopic.parabola_c,
-                              color="#d1453d", alpha=0.25, label="ridge area")
-    for mask, color in ((left_t, "#0891b2"), (right_t, "#0891b2")):
+                              color=fc.HC, alpha=0.25, label="ridge area")
+    for mask, color in ((left_t, fc.SKY_BLUE), (right_t, fc.SKY_BLUE)):
         if mask.any():
             ax_main.fill_between(x[mask], z[mask], metopic.parabola_a * x[mask] ** 2 + metopic.parabola_c,
                                   color=color, alpha=0.2)
 
-    ax_main.plot([L[0], M[0], R[0]], [L[1], M[1], R[1]], color="#16a34a", linewidth=1.2, marker="o", markersize=4,
+    ax_main.plot([L[0], M[0], R[0]], [L[1], M[1], R[1]], color=fc.OFD, linewidth=1.2, marker="o", markersize=4,
                  label=f"frontal angle {metopic.frontal_angle_deg:.1f} deg")
-    ax_main.scatter([M[0]], [M[1]], color="#d1453d", zorder=5, s=30, label=f"ridge protrusion {metopic.ridge_protrusion_mm:.1f}mm")
+    ax_main.scatter([M[0]], [M[1]], color=fc.HC, zorder=5, s=30, label=f"ridge protrusion {metopic.ridge_protrusion_mm:.1f}mm")
 
     for mask, side_label, depth in (
         (left_t, "L", metopic.left_max_temporal_depth_mm),
@@ -529,8 +530,8 @@ def _draw_metopic(fig: Figure, rect, metopic: MetopicResult, spread_band: Spread
     ):
         if mask.any():
             idx = np.where(mask)[0][np.argmax(-metopic.deviation_profile[mask])]
-            ax_main.scatter([x[idx]], [z[idx]], color="#0891b2", zorder=5, s=25, marker="v")
-            ax_main.annotate(f"{side_label} depth {depth:.1f}mm", (x[idx], z[idx]), fontsize=7, color="#0891b2",
+            ax_main.scatter([x[idx]], [z[idx]], color=fc.SKY_BLUE, zorder=5, s=25, marker="v")
+            ax_main.annotate(f"{side_label} depth {depth:.1f}mm", (x[idx], z[idx]), fontsize=7, color=fc.SKY_BLUE,
                               textcoords="offset points", xytext=(4, -8))
 
     ax_main.set_aspect("equal")
@@ -563,25 +564,25 @@ def _draw_metopic(fig: Figure, rect, metopic: MetopicResult, spread_band: Spread
     # PDF-page-scale overlap tests in tests/test_reporting.py this is
     # tuned against). "ideal (parabola)" alone, deduped against ax_main's
     # own identically-labeled line below, adds no extra row.
-    ax_phi.plot(u, metopic.gradient_profile, color="#2563eb", linewidth=1.2)
-    ax_phi.plot(u, phi_ideal, color="#2563eb", linewidth=1.2, linestyle="--", alpha=0.6, label="ideal (parabola)")
+    ax_phi.plot(u, metopic.gradient_profile, color=fc.BPD, linewidth=1.2)
+    ax_phi.plot(u, phi_ideal, color=fc.BPD, linewidth=1.2, linestyle="--", alpha=0.6, label="ideal (parabola)")
     ax_phi.set_ylabel("phi (rad)")
     ax_phi.set_title("gradient / tangent angle", fontsize=9)
     ax_phi.grid(alpha=0.2)
 
-    ax_kappa.plot(u, metopic.curvature_profile, color="#16a34a", linewidth=1.2)
-    ax_kappa.plot(u, kappa_ideal, color="#2563eb", linewidth=1.2, linestyle="--", alpha=0.6)
+    ax_kappa.plot(u, metopic.curvature_profile, color=fc.OFD, linewidth=1.2)
+    ax_kappa.plot(u, kappa_ideal, color=fc.BPD, linewidth=1.2, linestyle="--", alpha=0.6)
     ax_kappa.set_ylabel("kappa (1/mm)")
     ax_kappa.set_title("signed curvature", fontsize=9)
     ax_kappa.grid(alpha=0.2)
 
-    ax_dev.plot(u, metopic.deviation_profile, color="#d1453d", linewidth=1.2)
+    ax_dev.plot(u, metopic.deviation_profile, color=fc.HC, linewidth=1.2)
     # the fitted parabola is what deviation_profile is measured against in
     # the first place, so its own "ideal" line is always exactly zero -
     # drawn the same dashed style as the other two panels' ideal line
     # rather than the plain gray it used to be, so all three panels read
     # the same way: solid = patient, dashed blue = ideal parabola.
-    ax_dev.axhline(0, color="#2563eb", linewidth=1.2, linestyle="--", alpha=0.6)
+    ax_dev.axhline(0, color=fc.BPD, linewidth=1.2, linestyle="--", alpha=0.6)
     ax_dev.set_ylabel("d_P (mm)")
     ax_dev.set_xlabel("normalized arc length u")
     ax_dev.set_title("deviation from parabola", fontsize=9)
@@ -614,7 +615,7 @@ def _draw_metopic(fig: Figure, rect, metopic: MetopicResult, spread_band: Spread
         "MCC = midline curvature concentration   PDI = parabolic deviation index   "
         "d_P = signed deviation from the fitted parabola   phi = tangent (gradient) angle   "
         "kappa = signed curvature   u = normalized arc length   L/R = left/right",
-        ha="center", va="bottom", fontsize=6, color="#666666",
+        ha="center", va="bottom", fontsize=6, color=fc.CAPTION,
     )
 
 
@@ -659,29 +660,29 @@ def _draw_frontal_bossing(
         outer_z = sagittal_band.mean_z + sagittal_band.sd_z
         ax.fill_betweenx(
             sagittal_band.y, inner_z, outer_z,
-            color="#3a3a3a", alpha=0.5, linewidth=0, label="+/-1 SD across group",
+            color=fc.GUIDE, alpha=0.5, linewidth=0, label="+/-1 SD across group",
         )
         # see _draw_measurements' own comment on the matching HC-ring band -
         # a deliberately bold boundary stroke keeps a real but small band
         # visible either side of the sagittal-profile line drawn over it
         # just below, in the same color, rather than the two becoming
         # indistinguishable.
-        ax.plot(inner_z, sagittal_band.y, color="#3a3a3a", linewidth=2.2, alpha=0.8)
-        ax.plot(outer_z, sagittal_band.y, color="#3a3a3a", linewidth=2.2, alpha=0.8)
+        ax.plot(inner_z, sagittal_band.y, color=fc.GUIDE, linewidth=2.2, alpha=0.8)
+        ax.plot(outer_z, sagittal_band.y, color=fc.GUIDE, linewidth=2.2, alpha=0.8)
 
-    ax.plot(z, y, color="#3a3a3a", linewidth=1.5, label="sagittal profile")
+    ax.plot(z, y, color=fc.GUIDE, linewidth=1.5, label="sagittal profile")
     ax.axhline(
-        result.slice_height, color="#9ca3af", linewidth=1, linestyle=":",
+        result.slice_height, color=fc.GUIDE_LIGHT, linewidth=1, linestyle=":",
         label=f"HC slice height ({result.slice_height:.1f} mm)",
     )
     horizontal = np.asarray(result.horizontal, dtype=np.float64)
     ref_length = 1.15 * float(np.linalg.norm(frontal - sellion))
     ref_end = sellion + horizontal * ref_length
     ax.plot([sellion[2], ref_end[2]], [sellion[1], ref_end[1]],
-            color="#2563eb", linewidth=1.2, linestyle="--", label="horizontal")
-    ax.plot([sellion[2], frontal[2]], [sellion[1], frontal[1]], color="#16a34a", linewidth=1.5, marker="o", markersize=4,
+            color=fc.BPD, linewidth=1.2, linestyle="--", label="horizontal")
+    ax.plot([sellion[2], frontal[2]], [sellion[1], frontal[1]], color=fc.OFD, linewidth=1.5, marker="o", markersize=4,
              label=f"bossing angle {result.angle_deg:.1f} deg")
-    ax.scatter([sellion[2]], [sellion[1]], color="#d1453d", zorder=5, s=35, label="sellion")
+    ax.scatter([sellion[2]], [sellion[1]], color=fc.HC, zorder=5, s=35, label="sellion")
 
     ax.set_aspect("equal")
     ax.set_xlabel("z (mm, depth)")
@@ -700,7 +701,7 @@ def _draw_frontal_bossing(
         fig, rect, 0.5, 0.015,
         "angle measured between horizontal (the sellion-tragus plane's depth axis through sellion) and the "
         "sellion -> forehead vector - smaller = more prominent/bossed forehead, larger = flatter or receding",
-        ha="center", va="bottom", fontsize=6, color="#666666",
+        ha="center", va="bottom", fontsize=6, color=fc.CAPTION,
     )
 
 
@@ -1431,12 +1432,12 @@ def _draw_metric_fields(
         display = f"{row[key]} {unit}".strip()
         text_y = _draw_line(page, text_y, f"{label}: {display}", fontsize=10, weight="bold")
         for line in lines:
-            text_y = _draw_line(page, text_y, line, fontsize=explainer_fontsize, color="#555555")
+            text_y = _draw_line(page, text_y, line, fontsize=explainer_fontsize, color=fc.CAPTION)
         text_y -= _pt_to_frac(BLOCK_GAP_PT)
 
     for lines in caption_lines:
         for line in lines:
-            text_y = _draw_line(page, text_y, line, fontsize=explainer_fontsize, color="#555555")
+            text_y = _draw_line(page, text_y, line, fontsize=explainer_fontsize, color=fc.CAPTION)
 
     return text_y
 
@@ -1476,7 +1477,7 @@ def _report_pdf(
         title_page.text(
             0.5, 0.885,
             f"{'Cranial' if target == 'cranium' else 'Facial'} analysis - {original_filename}",
-            ha="center", fontsize=11, color="#666666",
+            ha="center", fontsize=11, color=fc.CAPTION,
         )
 
         info_lines = [
@@ -1507,7 +1508,7 @@ def _report_pdf(
         y -= _pt_to_frac(BLOCK_GAP_PT)
         _draw_line(
             title_page, y, f"Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d')}",
-            fontsize=8, color="#999999",
+            fontsize=8, color=fc.GUIDE_LIGHT,
         )
         pdf.savefig(title_page)
 
@@ -1589,8 +1590,8 @@ def longitudinal_comparison_report_pdf(
         return draw_figure
 
     sections = [
-        (label_a, "#2563eb", row_a, draw_figure_for(mesh_a, measurements_a)),
-        (label_b, "#d1453d", row_b, draw_figure_for(mesh_b, measurements_b)),
+        (label_a, fc.BPD, row_a, draw_figure_for(mesh_a, measurements_a)),
+        (label_b, fc.HC, row_b, draw_figure_for(mesh_b, measurements_b)),
     ]
 
     buf = io.BytesIO()
@@ -1599,7 +1600,7 @@ def longitudinal_comparison_report_pdf(
         FigureCanvasAgg(title_page)
         title_page.text(0.5, 0.92, f"CraniumPy v{__version__} Longitudinal Comparison Report", ha="center", fontsize=20, weight="bold")
         title_page.text(
-            0.5, 0.885, f"{'Cranial' if target == 'cranium' else 'Facial'} comparison", ha="center", fontsize=11, color="#666666",
+            0.5, 0.885, f"{'Cranial' if target == 'cranium' else 'Facial'} comparison", ha="center", fontsize=11, color=fc.CAPTION,
         )
 
         info_lines = [
@@ -1616,16 +1617,16 @@ def longitudinal_comparison_report_pdf(
         y = _draw_line(
             title_page, y,
             "Each timepoint's own analysis follows as its own section, in the same order as a single-patient report.",
-            fontsize=9, color="#999999",
+            fontsize=9, color=fc.GUIDE_LIGHT,
         )
         if diff_heatmap is not None:
             y = _draw_line(
                 title_page, y,
                 "Includes a per-vertex change map on the final page (both timepoints share point correspondence).",
-                fontsize=9, color="#999999",
+                fontsize=9, color=fc.GUIDE_LIGHT,
             )
         _draw_line(
-            title_page, y, f"Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d')}", fontsize=8, color="#999999",
+            title_page, y, f"Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d')}", fontsize=8, color=fc.GUIDE_LIGHT,
         )
         pdf.savefig(title_page)
 
@@ -2127,6 +2128,38 @@ def write_analysis_to_folder(
         )
         _upsert_cohort_xlsx(cohort_xlsx_path, row)
     return analysis_dir
+
+
+def add_to_cohort(
+    cohort_xlsx_path: Path,
+    original_filename: str,
+    target: str,
+    craniometrics: CranioMeasurements | None,
+    asymmetry: AsymmetryResult | None,
+    config: dict,
+    nicp_mesh: trimesh.Trimesh | None = None,
+    metopic: MetopicResult | None = None,
+    frontal_bossing: FrontalBossingResult | None = None,
+    metadata: dict[str, str] | None = None,
+) -> None:
+    """this session's row into a cohort, without a results folder - the
+    browser version's export is a zip download, so the cohort folder is
+    the only place it keeps anything. a template fit goes into the
+    cohort's own meshes folder, where _locate_cohort_mesh looks for it."""
+    # a new cohort's folder only exists once something is saved into it
+    cohort_xlsx_path.parent.mkdir(parents=True, exist_ok=True)
+    nicp_mesh_path = ""
+    if nicp_mesh is not None:
+        stem = stem_from_filename(original_filename)
+        target_suffix = "C" if target == "cranium" else "F"
+        path = cohort_xlsx_path.parent / "meshes" / f"{stem}_rg_{target_suffix}N.ply"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(nicp_mesh.export(file_type="ply"))
+        nicp_mesh_path = str(path)
+    row = _metrics_row(
+        target, metadata or {}, config, craniometrics, asymmetry, metopic, frontal_bossing, nicp_mesh_path=nicp_mesh_path,
+    )
+    _upsert_cohort_xlsx(cohort_xlsx_path, row)
 
 
 def build_results_bundle(

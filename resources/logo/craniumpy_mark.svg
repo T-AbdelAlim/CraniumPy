@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600" viewBox="-80 -80 160 160" role="img" aria-labelledby="title desc">
+<title id="title">CraniumPy topographic mark</title><desc id="desc">Four nested organic cranial contours in petrol and teal, on a transparent background.</desc>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M 0,-60 C 40,-65 64,-26 58,9 C 51,49 24,61 -6,58 C -42,55 -66,25 -57,-10 C -52,-38 -28,-55 0,-60 Z" transform="scale(1)" stroke="#173E43" stroke-width="3.000000"/>
+  <path d="M 0,-60 C 40,-65 64,-26 58,9 C 51,49 24,61 -6,58 C -42,55 -66,25 -57,-10 C -52,-38 -28,-55 0,-60 Z" transform="scale(0.78)" stroke="#237C78" stroke-width="3.846154"/>
+  <path d="M 0,-60 C 40,-65 64,-26 58,9 C 51,49 24,61 -6,58 C -42,55 -66,25 -57,-10 C -52,-38 -28,-55 0,-60 Z" transform="scale(0.56)" stroke="#173E43" stroke-width="5.357143"/>
+  <path d="M 0,-60 C 40,-65 64,-26 58,9 C 51,49 24,61 -6,58 C -42,55 -66,25 -57,-10 C -52,-38 -28,-55 0,-60 Z" transform="scale(0.34)" stroke="#237C78" stroke-width="8.823529"/>
+</g></svg>

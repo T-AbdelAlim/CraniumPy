@@ -29,7 +29,7 @@ export default function ProtrusionReview({
     <div className="protrusion-review">
       {!review && removedCount === 0 && (
         <div className="toggle-row">
-          <button type="button" onClick={onFind} disabled={disabled || busy}>
+          <button type="button" className="button-subtle" onClick={onFind} disabled={disabled || busy}>
             {busy ? "looking for protrusions..." : "find protrusions"}
           </button>
           <InfoTooltip text={HELP} />

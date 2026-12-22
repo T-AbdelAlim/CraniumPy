@@ -9,6 +9,7 @@ import { resampleStageOverlays } from "../lib/overlayMorph.js";
 import { slotStageRef, slotLabel, stageMeshUrl } from "../lib/meshRef.js";
 import { exportFolderName } from "../lib/exportNaming.js";
 import { isDesktopApp, pickFolderNative } from "../../../lib/desktop.js";
+import { canUseLocalFolder, joinShown, pickExportFolder, shownPath } from "../../../lib/localFolder.js";
 
 // the "custom template" distanceTemplate value that means "whatever was
 // uploaded via customTemplateSessionId below", as opposed to every other
@@ -217,6 +218,15 @@ export default function MorphingTab({ slots, exportDestDir, onExportDestDirChang
   const videoFolderName = exportFolderName("morph", slots, orderedStages.map((s) => s.index));
 
   async function handleChooseExportFolder() {
+    if (!isDesktopApp()) {
+      try {
+        const picked = await pickExportFolder();
+        if (picked) onExportDestDirChange(picked.path);
+      } catch (err) {
+        setStatus(`Couldn't open the folder: ${err.message}`);
+      }
+      return;
+    }
     const folder = await pickFolderNative((msg) => setStatus(`Couldn't open the folder picker: ${msg}`));
     if (folder) onExportDestDirChange(folder);
   }
@@ -232,7 +242,7 @@ export default function MorphingTab({ slots, exportDestDir, onExportDestDirChang
     try {
       const stages = orderedStages.map((s) => ({ ref: slotStageRef(s.slot), label: slotLabel(s.slot, s.index), index: s.index }));
       const { saved_to: savedTo, files } = await saveHeatmapFigures(stages, exportDestDir, videoFolderName, { sizeCorrection, realign });
-      setStatus(`Saved ${files.length} heatmap figure${files.length === 1 ? "" : "s"} to ${savedTo}`);
+      setStatus(`Saved ${files.length} heatmap figure${files.length === 1 ? "" : "s"} to ${shownPath(savedTo)}`);
     } catch (err) {
       setStatus(`heatmap export failed: ${err.message}`);
     } finally {
@@ -308,10 +318,10 @@ export default function MorphingTab({ slots, exportDestDir, onExportDestDirChang
       {distanceMode === "template" && distanceTemplate === CUSTOM_TEMPLATE_VALUE && (
         <UploadPanel onUploaded={({ sessionId }) => setCustomTemplateSessionId(sessionId)} />
       )}
-      {isDesktopApp() && (
+      {(isDesktopApp() || canUseLocalFolder()) && (
         <div className="longitudinal-toolbar">
           <span className="hint">
-            video export folder: {exportDestDir ? `${exportDestDir}\\${videoFolderName}` : "no folder chosen yet"}
+            video export folder: {exportDestDir ? joinShown(exportDestDir, videoFolderName) : "no folder chosen yet"}
           </span>
           <button type="button" className="button-subtle" onClick={handleChooseExportFolder}>
             select export folder...

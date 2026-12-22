@@ -1,16 +1,11 @@
 import * as THREE from "three";
+import { MEASUREMENT_COLORS, diverging, viridis } from "../lib/dataColors.js";
 
-// blue (dented, negative) - white (0) - red (protruded, positive) diverging
-// scale, linear, matching results_bundle.py's figures ("bwr" colormap) so
-// the live viewer and the saved figure read the same way. (a gamma of 0.6
-// on the magnitude used to push moderate values to near-full colour, which
-// made most maps look saturated red and blue.)
+// zero-centred blue (dented, negative) - neutral (0) - red (protruded,
+// positive) scale, linear, the same as the saved figures (see
+// lib/dataColors.js) so the live viewer and the figure read the same way.
 function divergingColor(t) {
-  const clamped = Math.max(-1, Math.min(1, t));
-  const color = new THREE.Color();
-  if (clamped < 0) color.setRGB(1 + clamped, 1 + clamped, 1);
-  else color.setRGB(1, 1 - clamped, 1 - clamped);
-  return color;
+  return new THREE.Color().setRGB(...diverging(t));
 }
 
 // the largest |deviation| in the heatmap - the diverging scale's range is
@@ -34,18 +29,14 @@ export function heatmapMaxAbs(heatmap) {
   return Math.max(sorted[k], 1e-6);
 }
 
-// white (0) -> Erasmus MC accent blue (max) sequential scale, for heatmaps that are
-// an unsigned MAGNITUDE (e.g. the cohort mean-shape's inter-patient spread
-// - how far a point wandered, with no "direction") rather than a signed
-// deviation. deliberately NOT the diverging blue-white-red scale below,
-// which reads as "which way" as much as "how much" - reusing it for
-// magnitude-only data would visually claim a direction that isn't there.
-// a gamma <1 on the magnitude pushes moderate values toward the full colour
-// sooner, so the middle of the range doesn't wash out to near-white.
-const SEQUENTIAL_MAX_COLOR = new THREE.Color(0x1f8fc7);
+// Viridis, for heatmaps that are an unsigned MAGNITUDE (e.g. the cohort
+// mean-shape's inter-patient spread - how far a point wandered, with no
+// "direction") rather than a signed deviation. deliberately NOT the
+// diverging scale above, which reads as "which way" as much as "how much" -
+// reusing it for magnitude-only data would claim a direction that isn't
+// there.
 function sequentialColor(t) {
-  const clamped = Math.max(0, Math.min(1, t)) ** 0.6;
-  return new THREE.Color(1, 1, 1).lerp(SEQUENTIAL_MAX_COLOR, clamped);
+  return new THREE.Color().setRGB(...viridis(t));
 }
 
 // the largest value in a non-negative (magnitude) heatmap - the sequential
@@ -61,8 +52,8 @@ export function heatmapMax(heatmap) {
 // per-vertex color computed from `colorFn(value)`, rather than swapping in
 // a separate flat/unlit material - ported from frontend_legacy/app.js's
 // applyAsymmetryHeatmap, which did the same multiplicative tint. white is
-// the multiplicative identity, so a colorFn that returns white at its
-// "neutral" value (0 deviation, 0 spread) passes the mesh's own normal lit
+// the multiplicative identity, so a colorFn that returns (near) white at
+// its neutral value (0 deviation) passes the mesh's own normal lit
 // shading straight through unchanged there - real surface detail stays
 // visible under the tinted areas too, instead of going flat.
 function tintMesh(meshObject, values, colorFn) {
@@ -79,6 +70,12 @@ function tintMesh(meshObject, values, colorFn) {
     child.geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
     for (const mat of [child.material, child.userData.texturedMaterial, child.userData.plainMaterial]) {
       if (!mat) continue;
+      // an untextured surface goes white underneath, so the scale's colours
+      // show as they are instead of mixed with the mesh's own grey
+      if (!mat.map && mat.color) {
+        mat.userData.baseColor ??= mat.color.getHex();
+        mat.color.setHex(0xffffff);
+      }
       mat.vertexColors = true;
       mat.needsUpdate = true;
     }
@@ -86,11 +83,11 @@ function tintMesh(meshObject, values, colorFn) {
 }
 
 // colors vertices by a per-vertex signed heatmap (mm), diverging blue
-// (negative/inward) - white (0) - red (positive/outward/protruded) - used
+// (negative/inward) - neutral (0) - red (positive/outward/protruded) - used
 // for both the per-patient asymmetry heatmap (calculate_asymmetry's
 // mirrored-half distance) and the cohort mean-shape's reference-template
 // diff (see craniumpy_core.cohort.reference_diff). divergingColor(0) is
-// pure white; see tintMesh for why that matters for the half
+// near-white; see tintMesh for why that matters for the half
 // calculate_asymmetry zeroes out by design (see that function's own
 // docstring). heatmap is per-vertex, same order as the mesh's own vertices
 // - assumes a single-mesh GLB (mesh_to_glb always produces one), so no
@@ -114,7 +111,7 @@ export function applyHeatmap(meshObject, heatmap, fixedMaxAbs) {
 // cohort mean-shape's inter-patient spread (see
 // craniumpy_core.cohort.mean_shape's variability). uses the sequential
 // (not diverging) scale above, deliberately distinct from applyHeatmap's
-// red/blue - see sequentialColor's own comment for why.
+// blue/red - see sequentialColor's own comment for why.
 export function applySequentialHeatmap(meshObject, heatmap) {
   const max = heatmapMax(heatmap);
   tintMesh(meshObject, heatmap, (v) => sequentialColor(v / max));
@@ -126,6 +123,10 @@ export function removeHeatmap(meshObject) {
     if (!child.isMesh) return;
     for (const mat of [child.material, child.userData.texturedMaterial, child.userData.plainMaterial]) {
       if (!mat) continue;
+      if (mat.userData.baseColor !== undefined) {
+        mat.color.setHex(mat.userData.baseColor);
+        delete mat.userData.baseColor;
+      }
       mat.vertexColors = false;
       mat.needsUpdate = true;
     }
@@ -147,19 +148,19 @@ function addSpan(group, a, b, color, markerRadius) {
   }
 }
 
-// default palette, matching results_bundle.py's _measurement_figure exactly
+// default palette, the same as results_bundle.py's _measurement_figure
 // - overridable per call (see colors param below) so the Longitudinal
 // workspace can draw two timepoints' overlays in two distinct, legend-
 // matched palettes in the same viewer without them being indistinguishable.
-const DEFAULT_MEASUREMENTS_COLORS = { hc: 0xd1453d, bpd: 0x2563eb, ofd: 0x16a34a };
+const DEFAULT_MEASUREMENTS_COLORS = MEASUREMENT_COLORS;
 
-// the HC-slice ring (closed red loop) plus the BPD (blue) and OFD (green)
+// the HC-slice ring (closed loop) plus the BPD and OFD
 // spans with endpoint markers - same visual as
 // results_bundle.py's _measurement_figure, live on the mesh instead of a
 // static PNG. hcPolygon may be null (a slice plane that missed the mesh -
 // see craniumpy_core.craniometrics.hc_slice_polygon), in which case just
-// the two spans show. colors optionally overrides the default red/blue/
-// green palette (see DEFAULT_MEASUREMENTS_COLORS) - any keys left out fall
+// the two spans show. colors optionally overrides the default
+// palette (see DEFAULT_MEASUREMENTS_COLORS) - any keys left out fall
 // back to their default.
 export function addMeasurementsOverlay({ sceneBag, hcPolygon, frontOpt, occOpt, lhOpt, rhOpt, markerRadius, colors }) {
   const c = { ...DEFAULT_MEASUREMENTS_COLORS, ...colors };

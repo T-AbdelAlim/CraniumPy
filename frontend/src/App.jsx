@@ -10,6 +10,7 @@ import ConfirmDialog from "./components/ConfirmDialog.jsx";
 import StagedWorkspaceDialog from "./components/StagedWorkspaceDialog.jsx";
 import { mergeStagedMeshesIntoSlots } from "./workspaces/longitudinal/lib/slots.js";
 import { listCohortPatients } from "./api/cohort.js";
+import { canUseLocalFolder, pickCohortFolder } from "./lib/localFolder.js";
 import {
   meshUrl,
   startAlign,
@@ -32,6 +33,7 @@ import {
   getResults,
   measureRegistered,
   saveAnalysis,
+  saveToCohort,
   analysisBundleUrl,
   switchTarget,
   detectLandmarks,
@@ -41,6 +43,8 @@ import {
 } from "./api/sessions.js";
 import { LANDMARK_NAMES, ALT_FRONTAL_NAME, LANDMARK_COLORS, nextUnpickedLandmark } from "./lib/landmarks.js";
 import { heatmapMaxAbs } from "./three/measurementsLayer.js";
+import { KEEP_COLOR, MESH_COLOR, REMOVE_COLOR, hex } from "./lib/dataColors.js";
+import ScalarBar from "./components/ScalarBar.jsx";
 import { applyTransform, applyInverseTransform } from "./lib/transform.js";
 import { defaultTemplateForTarget, templateChoiceStorageKey, customTemplatePathStorageKey } from "./lib/templates.js";
 import { isDesktopApp, pickFileNative, pickFolderNative, pickExcelFileNative, waitForNativeDropPaths, openFolderNative } from "./lib/desktop.js";
@@ -707,6 +711,9 @@ function App() {
   const [patientMetadata, setPatientMetadata] = useState(BLANK_PATIENT_METADATA);
   const [cohortMode, setCohortMode] = useState("none"); // "none" | "create" | "append"
   const [cohortPath, setCohortPath] = useState(null);
+  // what to show for it: the path itself on desktop, the picked folder's
+  // name in the browser (where python sees it under /cohort)
+  const [cohortLabel, setCohortLabel] = useState(null);
   // "load from cohort" dropdown (PatientMetadataForm.jsx) - replaces the
   // old standalone "same patient, new image" checkbox. cohortPatients is
   // this cohort's own patient list (see api/results_bundle.py's
@@ -861,16 +868,31 @@ function App() {
     if (mode === "none") {
       setCohortMode("none");
       setCohortPath(null);
+      setCohortLabel(null);
       setCohortPatients([]);
       setSelectedCohortPatientId("");
       return;
     }
-    const path = await pickExcelFileNative(mode === "create", (msg) =>
-      setExportAnalysisStatus(`Couldn't open the file picker: ${msg}`)
-    );
+    let path = null;
+    let label = null;
+    if (isDesktopApp()) {
+      path = await pickExcelFileNative(mode === "create", (msg) =>
+        setExportAnalysisStatus(`Couldn't open the file picker: ${msg}`)
+      );
+      label = path;
+    } else {
+      try {
+        const picked = await pickCohortFolder(mode === "create");
+        path = picked?.path ?? null;
+        label = picked?.label ?? null;
+      } catch (err) {
+        setExportAnalysisStatus(`Couldn't open the cohort folder: ${err.message}`);
+      }
+    }
     if (path) {
       setCohortMode(mode);
       setCohortPath(path);
+      setCohortLabel(label);
       setSelectedCohortPatientId("");
       try {
         setCohortPatients(await listCohortPatients(path));
@@ -2111,6 +2133,20 @@ function App() {
         }
       }
     }
+    if (cohortMode !== "none" && cohortPath) {
+      setExportAnalysisStatus("Adding to the cohort...");
+      try {
+        await saveToCohort(sessionId, patientMetadata, cohortPath, exportSelection);
+        setExportCohortStatus(`added to cohort ${cohortLabel}`);
+        listCohortPatients(cohortPath)
+          .then(setCohortPatients)
+          .catch(() => {});
+      } catch (err) {
+        setExportAnalysisStatus(`Adding to the cohort failed: ${err.message}`);
+        setExportingAnalysis(false);
+        return;
+      }
+    }
     setExportAnalysisStatus("");
     setExportingAnalysis(false);
     window.location.href = analysisBundleUrl(sessionId, patientMetadata, exportSelection);
@@ -2311,7 +2347,8 @@ function App() {
             onFieldChange={handlePatientMetadataFieldChange}
             isDesktop={isDesktopApp()}
             cohortMode={cohortMode}
-            cohortPath={cohortPath}
+            cohortInBrowser={canUseLocalFolder()}
+            cohortPath={cohortLabel}
             onCohortModeChange={handleCohortModeChange}
             cohortPatients={cohortPatients}
             selectedCohortPatientId={selectedCohortPatientId}
@@ -2472,20 +2509,16 @@ function App() {
           {onAnalysisTab &&
             analysisResults?.asymmetry &&
             (!analysisResults?.metopic || analysisViewMode === "asymmetry") && (
-            <div className="heatmap-scalar-bar">
-              <span>+{heatmapMaxAbs(analysisResults.asymmetry.heatmap).toFixed(1)} mm</span>
-              <div className="scalar-bar-gradient" />
-              <span>-{heatmapMaxAbs(analysisResults.asymmetry.heatmap).toFixed(1)} mm</span>
-            </div>
+            <ScalarBar kind="diverging" max={heatmapMaxAbs(analysisResults.asymmetry.heatmap)} />
           )}
           {protrusionReview?.areas.length > 0 && (
             <div className="viewer-legend">
               <div className="viewer-legend-row">
-                <span className="viewer-legend-swatch" style={{ background: "#d1453d" }} />
+                <span className="viewer-legend-swatch" style={{ background: hex(REMOVE_COLOR) }} />
                 will be removed
               </div>
               <div className="viewer-legend-row">
-                <span className="viewer-legend-swatch" style={{ background: "#e3c35a" }} />
+                <span className="viewer-legend-swatch" style={{ background: hex(KEEP_COLOR) }} />
                 found, kept
               </div>
             </div>
@@ -2493,11 +2526,11 @@ function App() {
           {fittingTemplate && (
             <div className="viewer-legend">
               <div className="viewer-legend-row">
-                <span className="viewer-legend-swatch" style={{ background: "#1f8fc7" }} />
+                <span className="viewer-legend-swatch" style={{ background: "var(--viewport-template)" }} />
                 deforming template
               </div>
               <div className="viewer-legend-row">
-                <span className="viewer-legend-swatch" style={{ background: "#e8d9c0" }} />
+                <span className="viewer-legend-swatch" style={{ background: hex(MESH_COLOR) }} />
                 target mesh (patient)
               </div>
             </div>
@@ -2510,11 +2543,11 @@ function App() {
           {!fittingTemplate && onPreprocessingTab && showTemplateOverlay && templateOffset && (
             <div className="viewer-legend">
               <div className="viewer-legend-row">
-                <span className="viewer-legend-swatch" style={{ background: "#86d2ee" }} />
+                <span className="viewer-legend-swatch" style={{ background: "var(--viewport-template)" }} />
                 template
               </div>
               <div className="viewer-legend-row">
-                <span className="viewer-legend-swatch" style={{ background: "#e8d9c0" }} />
+                <span className="viewer-legend-swatch" style={{ background: hex(MESH_COLOR) }} />
                 patient mesh
               </div>
             </div>
