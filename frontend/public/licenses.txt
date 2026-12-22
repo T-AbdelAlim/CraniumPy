@@ -28,6 +28,7 @@ Python packages (and Python itself) inside the browser.
 Contents:
   Python 3.14.2 - PSF-2.0
   Pyodide 314.0.8 - MPL-2.0
+  DINED Mannequin (the templates) - CC BY 4.0
   annotated-doc 0.0.5 - MIT
   annotated-types 0.8.0 - MIT
   anyio 4.15.1 - MIT
@@ -1174,6 +1175,21 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 This Source Code Form is "Incompatible With Secondary Licenses", as
 defined by the Mozilla Public License, v. 2.0.
+
+
+==============================================================================
+DINED Mannequin (the templates)
+License: CC BY 4.0
+https://dined.io.tudelft.nl/en/mannequin
+==============================================================================
+
+The template meshes in src/craniumpy_core/templates/ were generated with
+DINED Mannequin (Copyright TU Delft, https://dined.io.tudelft.nl/en/mannequin),
+from the population "Dutch children, 0.5-7.0 years", and modified for
+CraniumPy.
+
+DINED is licensed under the Creative Commons Attribution 4.0 International
+License (CC BY 4.0): https://creativecommons.org/licenses/by/4.0/
 
 
 ==============================================================================

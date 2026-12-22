@@ -61,6 +61,15 @@ Python packages (and Python itself) inside the browser.
 
 RULE = "=" * 78
 
+# the templates in src/craniumpy_core/templates/ come from DINED's 3D manikins
+DINED = """The template meshes in src/craniumpy_core/templates/ were generated with
+DINED Mannequin (Copyright TU Delft, https://dined.io.tudelft.nl/en/mannequin),
+from the population "Dutch children, 0.5-7.0 years", and modified for
+CraniumPy.
+
+DINED is licensed under the Creative Commons Attribution 4.0 International
+License (CC BY 4.0): https://creativecommons.org/licenses/by/4.0/"""
+
 
 def _license_name(meta) -> str:
     expression = meta.get("License-Expression")
@@ -150,6 +159,8 @@ def extras() -> list[tuple[str, str, str, str, list[tuple[str, str]]]]:
          [("LICENSE.txt", python.read_text(encoding="utf8", errors="replace"))]),
         ("Pyodide", pyodide_version, "MPL-2.0", "https://pyodide.org",
          [("", "Copyright (c) Pyodide contributors and Mozilla. Used unchanged.\n\n" + MPL.read_text(encoding="utf8"))]),
+        ("DINED Mannequin (the templates)", "", "CC BY 4.0", "https://dined.io.tudelft.nl/en/mannequin",
+         [("", DINED)]),
     ]
 
 
@@ -157,9 +168,9 @@ def main() -> None:
     entries = extras() + python_packages() + node_packages()
     parts = [HEADER, ""]
     parts.append("Contents:")
-    parts += [f"  {name} {version} - {lic}" for name, version, lic, _, _ in entries]
+    parts += [f"  {name} {version}".rstrip() + f" - {lic}" for name, version, lic, _, _ in entries]
     for name, version, lic, home, texts in entries:
-        parts += ["", "", RULE, f"{name} {version}", f"License: {lic}"]
+        parts += ["", "", RULE, f"{name} {version}".rstrip(), f"License: {lic}"]
         if home:
             parts.append(home)
         parts.append(RULE)

@@ -93,6 +93,8 @@ Abdel-Alim, T. (2022). CraniumPy [Computer software]. https://doi.org/10.5281/ze
 
 CraniumPy is free software under the [GNU General Public License v3.0](LICENSE.md). The licenses of the libraries it ships with are in [frontend/public/licenses.txt](frontend/public/licenses.txt), also linked at the bottom of the app's left panel. Regenerate that file with `python scripts/third_party_licenses.py` after changing dependencies.
 
+The shipped templates (`src/craniumpy_core/templates/`) were generated with [DINED Mannequin](https://dined.io.tudelft.nl/en/mannequin) (TU Delft), from the population "Dutch children, 0.5-7.0 years", and modified for CraniumPy. DINED is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## Notes on usage
 
 **Research use only, not a medical device.** CraniumPy is not certified under the EU MDR, the FDA or any equivalent framework, and carries no CE mark. It is not intended for clinical diagnosis, treatment planning or other patient-care decisions.

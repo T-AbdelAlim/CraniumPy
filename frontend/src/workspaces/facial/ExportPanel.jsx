@@ -6,6 +6,7 @@ import {
   getFacialHeatmapRange,
 } from "../../api/facial.js";
 import { isDesktopApp, openFolderNative, pickFolderNative } from "../../lib/desktop.js";
+import { canUseLocalFolder, pickExportFolder, shownPath } from "../../lib/localFolder.js";
 
 // the figures an export can draw, each into a folder of its own
 // (figures_{id}/{kind}/); asymmetry only when the list has an asymmetry
@@ -30,14 +31,18 @@ function availableKinds(hasAsymmetry) {
 // the landmarks file (the list plus each file's reviewed points,
 // loadable again in the define tab), and optionally a figures folder with
 // a png per mesh and overview sheets. every file carries the export id -
-// see api/routers/facial.py's export_batch_folder. in the browser it's the
-// workbook as a download.
+// see api/routers/facial.py's export_batch_folder. the browser version does
+// the same into a folder picked on this computer (Chrome or Edge - the
+// meshes themselves are read-only there, so "next to the meshes" isn't an
+// option); other browsers get the workbook alone as a download.
 // the workbook is also what the Cohort workspace loads as an attached
 // "custom measurements" dataset - see cohort/CustomMeasurementsPanel.jsx.
 // asymmetry values are computed on export, from each mesh's reviewed
 // points (a mirror fit per mesh).
 export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetry = false }) {
   const desktop = isDesktopApp();
+  // the whole export (workbook, landmarks, figures) into a folder
+  const full = desktop || canUseLocalFolder();
   const exportId = facialExportId(batchId);
   const [destDir, setDestDir] = useState("");
   const [folderName, setFolderName] = useState("");
@@ -54,8 +59,8 @@ export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetr
   const [rangeMin, setRangeMin] = useState("");
   const [rangeMax, setRangeMax] = useState("");
   const selectedKinds = kinds.filter((k) => availableKinds(hasAsymmetry).includes(k));
-  const figures = desktop && selectedKinds.length > 0;
-  const withHeatmap = desktop && selectedKinds.includes("asymmetry");
+  const figures = full && selectedKinds.length > 0;
+  const withHeatmap = full && selectedKinds.includes("asymmetry");
 
   useEffect(() => {
     setKinds(availableKinds(hasAsymmetry));
@@ -88,8 +93,18 @@ export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetr
   const customMax = Number.parseFloat(rangeMax);
   const customValid = Number.isFinite(customMin) && Number.isFinite(customMax) && customMax > customMin;
   const rangeBlocksExport = withHeatmap && (customRange ? !customValid : !batchRange && !rangeStatus.startsWith("couldn't"));
+  const needsFolder = full && !desktop && !destDir;
 
   async function handlePickFolder() {
+    if (!desktop) {
+      try {
+        const picked = await pickExportFolder();
+        if (picked) setDestDir(picked.path);
+      } catch (err) {
+        setStatus(`couldn't open the folder: ${err.message}`);
+      }
+      return;
+    }
     const folder = await pickFolderNative((msg) => setStatus(`couldn't open the folder picker: ${msg}`));
     if (folder) setDestDir(folder);
   }
@@ -100,15 +115,15 @@ export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetr
     const steps = [hasAsymmetry && "computing the asymmetry values", figures && "drawing the figures"].filter(Boolean);
     setStatus(steps.length > 0 ? `${steps.join(", ")}...` : "exporting...");
     try {
-      if (desktop) {
+      if (full) {
         const result = await exportFacialBatchFolder(batchId, {
           destDir,
           folderName: folderName.trim() || null,
           figureKinds: selectedKinds,
           heatmapRange: withHeatmap && customRange ? { min: customMin, max: customMax } : null,
         });
-        setSavedTo(result.savedTo);
-        setStatus(`saved ${result.files.length} file${result.files.length === 1 ? "" : "s"} to ${result.savedTo}`);
+        if (desktop) setSavedTo(result.savedTo);
+        setStatus(`saved ${result.files.length} file${result.files.length === 1 ? "" : "s"} to ${shownPath(result.savedTo)}`);
       } else {
         await downloadFacialBatchExport(batchId);
         setStatus("");
@@ -128,12 +143,12 @@ export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetr
         measurement, whether any mesh differs from the rest of the batch (statistics sheet, with the methods and
         references).
       </p>
-      {desktop && (
+      {full && (
         <div className="facial-export-options">
           <label className="facial-export-row">
             <span>save in</span>
-            <span className="facial-export-dest" title={destDir || "the folder of the first mesh"}>
-              {destDir || "next to the meshes"}
+            <span className="facial-export-dest" title={destDir ? shownPath(destDir) : desktop ? "the folder of the first mesh" : ""}>
+              {destDir ? shownPath(destDir) : desktop ? "next to the meshes" : "no folder chosen yet"}
             </span>
             <button type="button" onClick={handlePickFolder} disabled={busy}>
               choose folder...
@@ -200,8 +215,11 @@ export default function ExportPanel({ batchId, resultCount, okCount, hasAsymmetr
           </p>
         </div>
       )}
-      <button type="button" onClick={handleExport} disabled={busy || rangeBlocksExport}>
-        {desktop ? "confirm & export" : "confirm & export to Excel"}
+      {!full && (
+        <p className="hint">figures and the landmarks file need Chrome or Edge (they're saved into a folder), or the desktop app.</p>
+      )}
+      <button type="button" onClick={handleExport} disabled={busy || rangeBlocksExport || needsFolder}>
+        {full ? "confirm & export" : "confirm & export to Excel"}
       </button>
       {status && <p className="status-line">{status}</p>}
       {savedTo && (
