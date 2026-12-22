@@ -9,6 +9,7 @@ export function WebLoading({ text, failed }) {
       <div className="web-loading-brand">
         Cranium<span className="web-loading-py">Py</span>
       </div>
+      <p className="hint">v{__APP_VERSION__} (beta)</p>
       <p className={failed ? 'web-loading-error' : 'hint'}>{failed ? text : `${text}...`}</p>
       <p className="hint">runs entirely on this computer, scans never leave it</p>
     </div>

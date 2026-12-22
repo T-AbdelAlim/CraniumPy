@@ -220,6 +220,17 @@ input[type="range"] {
   color: var(--brand-accent);
 }
 
+.shell-beta {
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--brand-accent);
+  border-radius: var(--radius-small);
+  color: var(--brand-accent);
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .shell-context {
   color: var(--brand-accent);
   font-size: 0.85rem;

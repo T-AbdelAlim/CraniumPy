@@ -15,7 +15,9 @@ import { applyAppearance, getAppearance } from './lib/appearance.js'
 // before the first render, so the page never flashes the other theme
 applyAppearance(getAppearance())
 
-document.title = `CraniumPy v${__APP_VERSION__}`
+// the browser version is still in beta: not every feature has been tested there
+const WEB = import.meta.env.VITE_WEB === '1'
+document.title = `CraniumPy v${__APP_VERSION__}${WEB ? ' (beta)' : ''}`
 
 const root = createRoot(document.getElementById('root'))
 const render = () =>
@@ -27,7 +29,7 @@ const render = () =>
 
 // the browser version runs the backend in this tab (see src/web/), so it
 // has to be up before the app's first request
-if (import.meta.env.VITE_WEB === '1') {
+if (WEB) {
   const { startEngine } = await import('./web/engine.js')
   const { WebLoading } = await import('./web/WebLoading.jsx')
   const show = (text, failed = false) => root.render(<WebLoading text={text} failed={failed} />)

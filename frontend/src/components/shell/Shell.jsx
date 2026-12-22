@@ -63,6 +63,11 @@ export default function Shell({
           <span>
             Cranium<span className="shell-brand-py">Py</span>
           </span>
+          {import.meta.env.VITE_WEB === "1" && (
+            <span className="shell-beta" title={`v${__APP_VERSION__} (beta) - the browser version, not every feature has been tested here yet`}>
+              beta
+            </span>
+          )}
         </span>
         {contextLabel && <span className="shell-context">{contextLabel}</span>}
         <div className="shell-topbar-actions">
