@@ -2383,5 +2383,14 @@ select {
 }
 
 .web-loading-error {
+  max-width: 30rem;
+  padding: 0 1rem;
   color: var(--warning);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.web-loading-error a {
+  color: inherit;
+  text-decoration: underline;
 }

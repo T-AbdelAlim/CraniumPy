@@ -32,13 +32,14 @@ const render = () =>
 if (WEB) {
   const { startEngine } = await import('./web/engine.js')
   const { WebLoading } = await import('./web/WebLoading.jsx')
-  const show = (text, failed = false) => root.render(<WebLoading text={text} failed={failed} />)
+  const show = (text, failed = false, suggestDesktop = false) =>
+    root.render(<WebLoading text={text} failed={failed} suggestDesktop={suggestDesktop} />)
   show('starting')
   try {
     await startEngine((text) => show(text))
     render()
   } catch (err) {
-    show(err && err.message ? err.message : String(err), true)
+    show(err && err.message ? err.message : String(err), true, Boolean(err && err.suggestDesktop))
   }
 } else {
   render()

@@ -2,14 +2,29 @@
 // routes /api/* to it. the app itself doesn't know the difference - it
 // fetches /api/... exactly as it does against the desktop backend.
 
+// what people see when the browser won't run a service worker - private
+// windows in some browsers, managed browsers that switch them off
+// (WebLoading.jsx adds "or use the desktop app" with a link to the latest release)
+function noServiceWorker() {
+  const err = new Error(
+    "This browser doesn't allow CraniumPy to run here - it may be a private window, or service workers are switched off. " +
+      "Open this page in a normal Chrome or Edge window,",
+  )
+  err.suggestDesktop = true
+  return err
+}
+
 export async function startEngine(onStatus) {
-  if (!("serviceWorker" in navigator)) {
-    throw new Error("this browser can't run CraniumPy locally (no service workers)");
-  }
+  if (!("serviceWorker" in navigator)) throw noServiceWorker();
   // the service worker first: it also puts the page's network lock on the
   // python worker's own script (see sw.js), so that has to load through it
   onStatus?.("starting");
-  await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  try {
+    await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  } catch (err) {
+    console.error(err);
+    throw noServiceWorker();
+  }
   if (!navigator.serviceWorker.controller) {
     await new Promise((resolve) => navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }));
   }
