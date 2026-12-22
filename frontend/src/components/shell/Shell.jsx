@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Box, Layers, Moon, Scale, ScanFace, Sun, TrendingUp, User, Users } from "lucide-react";
+import { Box, Layers, Moon, ScanFace, Sun, TrendingUp, User, Users } from "lucide-react";
 import ResizablePane from "./ResizablePane.jsx";
 import BrandMark from "../BrandMark.jsx";
 import { VIEWPORT_MODES, getAppearance, setAppearance } from "../../lib/appearance.js";
@@ -71,17 +71,6 @@ export default function Shell({
         </span>
         {contextLabel && <span className="shell-context">{contextLabel}</span>}
         <div className="shell-topbar-actions">
-          {/* GPL-3.0 notice and the licenses of everything bundled (scripts/third_party_licenses.py) */}
-          <a
-            className="icon-button"
-            href="/licenses.txt"
-            target="_blank"
-            rel="noopener"
-            title="License and third-party notices"
-            aria-label="License and third-party notices"
-          >
-            <Scale size={18} strokeWidth={1.75} />
-          </a>
           <button
             type="button"
             className="icon-button"
@@ -120,6 +109,10 @@ export default function Shell({
             ))}
           </div>
           {metadataForm && <div className="shell-nav-bottom">{metadataForm}</div>}
+          {/* GPL-3.0 notice and the licenses of everything bundled (scripts/third_party_licenses.py) */}
+          <a className="shell-nav-license" href="/licenses.txt" target="_blank" rel="noopener">
+            license and third-party notices
+          </a>
         </nav>
       </ResizablePane>
 

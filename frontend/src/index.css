@@ -291,6 +291,20 @@ input[type="range"] {
   padding-top: 0.75rem;
 }
 
+.shell-nav-license {
+  flex: 0 0 auto;
+  margin-top: auto;
+  padding: 0.5rem 0.75rem 0.75rem;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  text-decoration: none;
+}
+
+.shell-nav-license:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
 .shell-nav-item {
   position: relative;
   display: flex;

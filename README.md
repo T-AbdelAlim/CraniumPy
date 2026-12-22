@@ -91,7 +91,7 @@ Abdel-Alim, T. (2022). CraniumPy [Computer software]. https://doi.org/10.5281/ze
 
 ## License
 
-CraniumPy is free software under the [GNU General Public License v3.0](LICENSE.md). The licenses of the libraries it ships with are in [frontend/public/licenses.txt](frontend/public/licenses.txt), also behind the scales icon in the app. Regenerate that file with `python scripts/third_party_licenses.py` after changing dependencies.
+CraniumPy is free software under the [GNU General Public License v3.0](LICENSE.md). The licenses of the libraries it ships with are in [frontend/public/licenses.txt](frontend/public/licenses.txt), also linked at the bottom of the app's left panel. Regenerate that file with `python scripts/third_party_licenses.py` after changing dependencies.
 
 ## Notes on usage
 
