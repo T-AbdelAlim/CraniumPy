@@ -89,6 +89,10 @@ _Abdel-Alim et al. Reliability and Agreement of Automated Head Measurements From
 Abdel-Alim, T. (2022). CraniumPy [Computer software]. https://doi.org/10.5281/zenodo.5634153
 ```
 
+## License
+
+CraniumPy is free software under the [GNU General Public License v3.0](LICENSE.md). The licenses of the libraries it ships with are in [frontend/public/licenses.txt](frontend/public/licenses.txt), also behind the scales icon in the app. Regenerate that file with `python scripts/third_party_licenses.py` after changing dependencies.
+
 ## Notes on usage
 
 **Research use only, not a medical device.** CraniumPy is not certified under the EU MDR, the FDA or any equivalent framework, and carries no CE mark. It is not intended for clinical diagnosis, treatment planning or other patient-care decisions.

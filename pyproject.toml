@@ -8,7 +8,8 @@ version = "2.5.0"
 description = "Craniofacial 3D mesh registration and cephalometric analysis"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { file = "LICENSE.md" }
+license = "GPL-3.0-only"
+license-files = ["LICENSE.md"]
 
 # core deps - needed by the algorithm library and both delivery targets
 # (web service, desktop app), since backend + core always ship together.
