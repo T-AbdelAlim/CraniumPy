@@ -120,7 +120,7 @@ export default function AnalysisPanel({
 
   return (
     <section>
-      {(craniometrics || asymmetry || metopic || frontalBossing) && (
+      {!showAsymmetry && (craniometrics || metopic || frontalBossing) && (
         <div className="opacity-slider">
           <label htmlFor="analysis-mesh-opacity">mesh opacity: {analysisMeshOpacity.toFixed(2)}</label>
           <input

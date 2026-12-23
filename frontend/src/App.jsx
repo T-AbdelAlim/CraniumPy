@@ -2070,8 +2070,10 @@ function App() {
         viewerRef.current?.showFrontalBossingOverlay(analysisResults.frontal_bossing);
       }
       // each show*Overlay call above just reset the mesh to its own default
-      // opacity - apply the user's actual slider value on top of that.
-      viewerRef.current?.setMeshOpacity(analysisMeshOpacity);
+      // opacity - apply the user's actual slider value on top of that. the
+      // asymmetry heatmap is the surface itself, so it stays fully opaque
+      // (no slider there, see AnalysisPanel.jsx)
+      viewerRef.current?.setMeshOpacity(showAsymmetry ? 1.0 : analysisMeshOpacity);
     })();
     return () => {
       cancelled = true;
