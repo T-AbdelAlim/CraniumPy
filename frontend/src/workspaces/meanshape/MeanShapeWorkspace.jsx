@@ -4,8 +4,10 @@ import BatchPicker from "../facial/BatchPicker.jsx";
 import { computeMeanShapeWithOutliers, meanShapeDownloadUrl, meanShapeMeshUrl } from "../../api/cohort.js";
 import { sanitizeSegment } from "../cohort/lib/naming.js";
 import { heatmapMax } from "../../three/measurementsLayer.js";
-import { waitForNativeDropPaths } from "../../lib/desktop.js";
+import ScalarBar from "../../components/ScalarBar.jsx";
+import { isDesktopApp, waitForNativeDropPaths } from "../../lib/desktop.js";
 import { MESH_EXTENSIONS, extOf } from "../../lib/meshFiles.js";
+import { readMeshesFromDisk } from "../../lib/localFolder.js";
 
 // 5th and final top-level workspace (see components/shell/Shell.jsx's nav)
 // - a freeform mean-shape tool: add any set of meshes assumed already
@@ -13,8 +15,8 @@ import { MESH_EXTENSIONS, extOf } from "../../lib/meshFiles.js";
 // spreadsheet the way workspaces/cohort/tabs/MeanShapeTab.jsx is - a plain
 // picked-paths list instead), then average them into a single mean shape.
 // reuses facial/BatchPicker.jsx as-is for the picker (already fully
-// generic - desktop-only, since the picked meshes are read straight off
-// disk, same reasoning that component's own docstring already gives).
+// generic - the picked meshes are read straight off disk, see that
+// component's own docstring).
 //
 // a mesh whose topology/vertex count doesn't match the majority of the
 // group is automatically excluded rather than aborting the whole
@@ -81,15 +83,13 @@ export default function MeanShapeWorkspace({ onSnapshotChange, initialSnapshot }
   // dropped straight onto the viewer (see Viewer.jsx's onFilesDropped) - an
   // alternative to BatchPicker's own file/folder buttons, one at a time or
   // several at once (a plain multi-file OS drag drops them all in one
-  // event). desktop-only same as BatchPicker itself: this workspace only
-  // ever works with real paths (computeMeanShapeWithOutliers reads meshes
-  // straight off disk), and a plain browser drop never exposes one (see
-  // App.jsx's own handleFilesDropped for the identical limitation/pattern)
-  // - waitForNativeDropPaths races pywebview's native drop resolution
-  // against a short timeout, and only whichever dropped mesh files
-  // actually resolved get added; anything that didn't (or a browser-only
-  // drop, where nothing ever resolves) reports back instead of silently
-  // vanishing.
+  // event). computeMeanShapeWithOutliers reads the meshes straight off
+  // disk, so it needs paths: in the desktop app waitForNativeDropPaths
+  // races pywebview's native drop resolution against a short timeout, and
+  // only the dropped mesh files that resolved get added; in the browser the
+  // python in this tab reads the dropped files from disk (same as
+  // BatchPicker). anything that didn't make it reports back instead of
+  // silently vanishing.
   async function handleFilesDropped(files) {
     const meshNames = files.map((f) => f.name).filter((n) => MESH_EXTENSIONS.includes(extOf(n)));
     if (meshNames.length === 0) {
@@ -97,8 +97,20 @@ export default function MeanShapeWorkspace({ onSnapshotChange, initialSnapshot }
       return;
     }
     setPickStatus("resolving dropped file(s)...");
-    const nativePaths = await waitForNativeDropPaths(meshNames);
-    const resolved = meshNames.filter((n) => nativePaths?.[n]).map((n) => nativePaths[n]);
+    let resolved;
+    if (isDesktopApp()) {
+      const nativePaths = await waitForNativeDropPaths(meshNames);
+      resolved = meshNames.filter((n) => nativePaths?.[n]).map((n) => nativePaths[n]);
+    } else {
+      // browser version: the dropped files themselves are read from disk by
+      // the python in this tab, same as BatchPicker's own drop
+      try {
+        resolved = await readMeshesFromDisk(files);
+      } catch (err) {
+        setPickStatus(`Couldn't read the dropped files: ${err.message}`);
+        return;
+      }
+    }
     if (resolved.length === 0) {
       setPickStatus("Couldn't resolve a real file path for the dropped file(s) - this needs the desktop app.");
       return;
@@ -158,11 +170,7 @@ export default function MeanShapeWorkspace({ onSnapshotChange, initialSnapshot }
         />
         {!result && <p className="hint overlay">Pick meshes and compute a mean shape to see it here.</p>}
         {result && (
-          <div className="heatmap-scalar-bar">
-            <span>+{heatmapMax(result.heatmap).toFixed(1)} mm spread</span>
-            <div className="scalar-bar-gradient scalar-bar-gradient-sequential" />
-            <span>0 mm</span>
-          </div>
+          <ScalarBar kind="sequential" max={heatmapMax(result.heatmap)} label="spread" />
         )}
       </div>
       <div className="meanshape-ws-sidebar">
