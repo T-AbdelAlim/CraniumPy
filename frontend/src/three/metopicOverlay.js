@@ -24,14 +24,27 @@ function toVec3(point2d, y) {
   return new THREE.Vector3(point2d.x, y, point2d.z);
 }
 
+// drawn on top of the mesh: the contour lies right on the surface, so with
+// depth testing an opaque mesh hides half of it (same as the facial
+// measurement lines, see facialMeasurementOverlay.js)
+const ON_TOP = { depthTest: false, transparent: true };
+
 function lineFromPoints(points, color, dashed = false) {
   const geometry = new THREE.BufferGeometry().setFromPoints(points);
   const material = dashed
-    ? new THREE.LineDashedMaterial({ color, dashSize: 3, gapSize: 2, linewidth: 2 })
-    : new THREE.LineBasicMaterial({ color, linewidth: 2 });
+    ? new THREE.LineDashedMaterial({ color, dashSize: 3, gapSize: 2, linewidth: 2, ...ON_TOP })
+    : new THREE.LineBasicMaterial({ color, linewidth: 2, ...ON_TOP });
   const line = new THREE.Line(geometry, material);
+  line.renderOrder = 999;
   if (dashed) line.computeLineDistances();
   return line;
+}
+
+function marker(position, radius, color) {
+  const sphere = new THREE.Mesh(new THREE.SphereGeometry(radius, 12, 12), new THREE.MeshBasicMaterial({ color, ...ON_TOP }));
+  sphere.renderOrder = 999;
+  sphere.position.copy(position);
+  return sphere;
 }
 
 function contourSegmentInWindow(contour, normalizedArcLength, [start, end], y) {
@@ -82,20 +95,8 @@ export function addMetopicOverlay({ sceneBag, metopic, markerRadius, colors }) {
 
   const [M, L, R] = metopic.frontal_angle_points;
   group.add(lineFromPoints([toVec3(L, y), toVec3(M, y), toVec3(R, y)], c.frontalAngle));
-  for (const p of [L, R]) {
-    const marker = new THREE.Mesh(
-      new THREE.SphereGeometry(markerRadius, 12, 12),
-      new THREE.MeshBasicMaterial({ color: c.frontalAngle })
-    );
-    marker.position.copy(toVec3(p, y));
-    group.add(marker);
-  }
-  const ridgeMarker = new THREE.Mesh(
-    new THREE.SphereGeometry(markerRadius, 12, 12),
-    new THREE.MeshBasicMaterial({ color: c.central })
-  );
-  ridgeMarker.position.copy(toVec3(M, y));
-  group.add(ridgeMarker);
+  for (const p of [L, R]) group.add(marker(toVec3(p, y), markerRadius, c.frontalAngle));
+  group.add(marker(toVec3(M, y), markerRadius, c.central));
 
   sceneBag.scene.add(group);
   return group;
