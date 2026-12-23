@@ -2071,9 +2071,9 @@ function App() {
       }
       // each show*Overlay call above just reset the mesh to its own default
       // opacity - apply the user's actual slider value on top of that. the
-      // slider is only on the cranial measurements screen (see
-      // AnalysisPanel.jsx), everything else stays fully opaque
-      viewerRef.current?.setMeshOpacity(showMeasurements ? analysisMeshOpacity : 1.0);
+      // asymmetry heatmap is the surface itself, so it stays fully opaque
+      // (no slider there, see AnalysisPanel.jsx)
+      viewerRef.current?.setMeshOpacity(showAsymmetry ? 1.0 : analysisMeshOpacity);
     })();
     return () => {
       cancelled = true;
