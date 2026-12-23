@@ -220,7 +220,10 @@ class HeadPose:
 def find_head_pose(mesh: trimesh.Trimesh) -> HeadPose:
     tp, tn, tc, distinctive, vault = _pose_template()
     sp, sn = sample_surface(mesh, 40000)
-    tree = cKDTree(sp)
+    # nearly all of the search is nearest-point lookups, and most template
+    # points sit well off the surface: bigger leaves of unbalanced splits
+    # answer those quicker (same answers)
+    tree = cKDTree(sp, leafsize=64, compact_nodes=False, balanced_tree=False)
     centre = head_centre(sp, sn)
 
     rng = np.random.default_rng(0)
@@ -293,19 +296,28 @@ def highpass(img: np.ndarray, sigma: float = HIGHPASS_SIGMA) -> np.ndarray:
     return (flat - ndimage.gaussian_filter(flat, sigma)) * known
 
 
-def _ncc(img, patch, ci, cj, search, prior):
-    """normalised cross-correlation of patch over img, centred on (ci, cj)
-    +-search cells. returns (score, i, j) with sub-cell i, j."""
-    half = patch.shape[0] // 2
-    windows = sliding_window_view(img, patch.shape)[
+def _ncc_maps(img, patches, ci, cj, search):
+    """normalised cross-correlation of each patch over img, centred on
+    (ci, cj) +-search cells, (n, 2 search + 1, 2 search + 1). the windows
+    are the same for every patch, so they are centred and normalised once
+    and all patches are scored in a single product."""
+    half = patches[0].shape[0] // 2
+    windows = sliding_window_view(img, patches[0].shape)[
         ci - search - half : ci + search - half + 1, cj - search - half : cj + search - half + 1
     ]
     shape = windows.shape[:2]
-    w = windows.reshape(*shape, -1)
-    w = w - w.mean(axis=-1, keepdims=True)
-    p = (patch - patch.mean()).ravel()
-    p = p / (np.linalg.norm(p) + 1e-9)
-    c = (w * p).sum(axis=-1) / (np.linalg.norm(w, axis=-1) + 1e-6)
+    w = windows.reshape(shape[0] * shape[1], -1)
+    w = w - w.mean(axis=1, keepdims=True)
+    w_norm = np.linalg.norm(w, axis=1) + 1e-6
+    p = np.stack([(patch - patch.mean()).ravel() for patch in patches])
+    p = p / (np.linalg.norm(p, axis=1, keepdims=True) + 1e-9)
+    return (p @ w.T / w_norm).reshape(len(patches), *shape)
+
+
+def _ncc_peak(c, ci, cj, search, prior):
+    """best spot of a correlation map from _ncc_maps. returns (score, i, j)
+    with sub-cell i, j."""
+    shape = c.shape
     I, J = np.indices(shape)
     i, j = np.unravel_index(int(np.argmax(c - prior * np.hypot(I - search, J - search))), shape)
     di = dj = 0.0
@@ -316,6 +328,12 @@ def _ncc(img, patch, ci, cj, search, prior):
         curv = c[i, j - 1] - 2 * c[i, j] + c[i, j + 1]
         dj = 0.5 * (c[i, j - 1] - c[i, j + 1]) / curv if curv < 0 else 0.0
     return float(c[i, j]), ci - search + i + di, cj - search + j + dj
+
+
+def _ncc(img, patch, ci, cj, search, prior):
+    """normalised cross-correlation of patch over img, centred on (ci, cj)
+    +-search cells. returns (score, i, j) with sub-cell i, j."""
+    return _ncc_peak(_ncc_maps(img, [patch], ci, cj, search)[0], ci, cj, search, prior)
 
 
 def _warp(patch: np.ndarray, angle_deg: float, scale: float) -> np.ndarray:
@@ -331,14 +349,13 @@ def match_patch(img_hp: np.ndarray, coarse: np.ndarray, fine: np.ndarray, warps:
     score, i, j) in relief-map cells."""
     c0 = RELIEF_HALF
     angles, scales = ((-20, -10, 0, 10, 20), (0.85, 1.0, 1.15)) if warps else ((0,), (1.0,))
+    patches = [coarse if (a == 0 and s == 1.0) else _warp(coarse, a, s) for a in angles for s in scales]
     best = None
-    for a in angles:
-        for s in scales:
-            patch = coarse if (a == 0 and s == 1.0) else _warp(coarse, a, s)
-            v, i, j = _ncc(img_hp, patch, c0, c0, COARSE_SEARCH, DISTANCE_PRIOR)
-            ranked = v - DISTANCE_PRIOR * np.hypot(i - c0, j - c0)
-            if best is None or ranked > best[0]:
-                best = (ranked, v, i, j)
+    for c in _ncc_maps(img_hp, patches, c0, c0, COARSE_SEARCH):
+        v, i, j = _ncc_peak(c, c0, c0, COARSE_SEARCH, DISTANCE_PRIOR)
+        ranked = v - DISTANCE_PRIOR * np.hypot(i - c0, j - c0)
+        if best is None or ranked > best[0]:
+            best = (ranked, v, i, j)
     _, v, i, j = best
     _, fi, fj = _ncc(img_hp, fine, int(round(i)), int(round(j)), FINE_SEARCH, DISTANCE_PRIOR)
     return v, fi, fj
