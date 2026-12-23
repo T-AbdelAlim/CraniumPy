@@ -35,6 +35,7 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from shapely import concave_hull
+from shapely.errors import GEOSException
 from shapely.geometry import MultiPoint
 
 from craniumpy_core.craniometrics import CranioMeasurements, FrontalBossingResult, hc_slice_polygon
@@ -316,7 +317,12 @@ def _silhouette_polygon(points_2d: np.ndarray, ratio: float = 0.3) -> np.ndarray
     0.3 hugs real bumps without turning ordinary vertex-density jitter into
     a jagged line; falls back to the plain convex hull on the rare point set
     concave_hull can't return a single polygon for."""
-    hull = concave_hull(MultiPoint(points_2d), ratio=ratio)
+    points = MultiPoint(np.unique(np.round(points_2d, 6), axis=0))
+    try:
+        hull = concave_hull(points, ratio=ratio)
+    except GEOSException:
+        # geos sometimes trips over its own triangulation on near-collinear points
+        hull = points.convex_hull
     if hull.geom_type != "Polygon":
         hull = hull.convex_hull
     return np.asarray(hull.exterior.coords)
