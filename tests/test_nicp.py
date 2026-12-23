@@ -215,3 +215,31 @@ def test_nicp_solver_shortcuts_give_the_plain_normal_equations_result():
 
     actual = nicp(source, target, alphas=alphas, gamma=1.0, dist_threshold=10.0, inner_iters=3)
     assert np.allclose(actual, expected, atol=1e-8)
+
+
+def test_nicp_pcg_matches_the_direct_solve():
+    # the conjugate gradient path (the browser's) has to end where
+    # factorizing every changed system does
+    source = _sphere(radius=50.0, subdivisions=3)
+    target = _sphere(radius=50.0, subdivisions=3)
+    bump = target.vertices[:, 2] > 30.0
+    target.vertices[bump] *= 1.2
+
+    direct = nicp(source, target, alphas=np.linspace(100, 1, 8), inner_iters=3, dist_threshold=30.0, use_pcg=False)
+    pcg = nicp(source, target, alphas=np.linspace(100, 1, 8), inner_iters=3, dist_threshold=30.0, use_pcg=True)
+    np.testing.assert_allclose(pcg, direct, atol=1e-6)
+
+
+def test_pcg_falls_back_when_it_cannot_converge():
+    from scipy import sparse
+
+    from craniumpy_core.registration.nicp import _pcg
+
+    rng = np.random.default_rng(0)
+    a = sparse.random(200, 200, density=0.05, random_state=2, format="csr")
+    spd = (a.T @ a + sparse.identity(200) * 0.1).tocsc()
+    rhs = rng.normal(size=(200, 3))
+    # identity as preconditioner and two steps: not enough, so no answer
+    assert _pcg(spd, rhs, np.zeros_like(rhs), lambda r: r, max_iters=2) is None
+    exact = _pcg(spd, rhs, np.zeros_like(rhs), lambda r: r, max_iters=2000)
+    np.testing.assert_allclose(spd @ exact, rhs, atol=1e-6)

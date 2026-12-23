@@ -19,15 +19,24 @@ just via scipy.sparse.linalg.spsolve instead of a SuiteSparse binding.
 
 from __future__ import annotations
 
+import sys
 from typing import Callable
 
 import numpy as np
 import trimesh
 from scipy import sparse
-from scipy.sparse.linalg import splu, spsolve
+from scipy.sparse.linalg import SuperLU, splu, spsolve
 from scipy.spatial import cKDTree
 
 DEFAULT_ALPHAS = np.linspace(200, 1, 20)
+
+# conjugate gradient on a new system, preconditioned by the last factorization:
+# stops below this relative residual, refactors when it needs more steps.
+# only in the browser - natively a factorization is cheap enough that the
+# extra steps cost more than they save (same answer either way)
+PCG_RTOL = 1e-10
+PCG_MAX_ITERS = 12
+USE_PCG = sys.platform == "emscripten"
 
 
 def _boundary_vertex_indices(faces: np.ndarray) -> np.ndarray:
@@ -109,6 +118,44 @@ def _factorize_spd(matrix: sparse.csc_matrix) -> Callable[[np.ndarray], np.ndarr
     return lu.solve
 
 
+def _pcg(
+    matrix: sparse.csc_matrix,
+    rhs: np.ndarray,
+    x0: np.ndarray,
+    precondition: Callable[[np.ndarray], np.ndarray],
+    rtol: float = PCG_RTOL,
+    max_iters: int = PCG_MAX_ITERS,
+) -> np.ndarray | None:
+    """preconditioned conjugate gradient, one independent solve per column of
+    rhs. between two solves of a fit the system barely changes (the stiffness
+    steps down a little, a few correspondences come or go), so the previous
+    factorization is nearly an inverse of the new matrix and a few steps from
+    the previous solution reach the same answer a fresh factorization would -
+    in the browser one factorization costs as much as ~40 of these steps.
+    returns None when it hasn't converged within max_iters."""
+    x = x0.copy()
+    r = rhs - matrix @ x
+    rhs_norm = np.linalg.norm(rhs, axis=0)
+    rhs_norm[rhs_norm == 0] = 1.0
+    if (np.linalg.norm(r, axis=0) / rhs_norm).max() < rtol:
+        return x
+    z = precondition(r)
+    p = z.copy()
+    rz = (r * z).sum(axis=0)
+    for _ in range(max_iters):
+        ap = matrix @ p
+        step = rz / (p * ap).sum(axis=0)
+        x += step * p
+        r -= step * ap
+        if (np.linalg.norm(r, axis=0) / rhs_norm).max() < rtol:
+            return x
+        z = precondition(r)
+        rz_next = (r * z).sum(axis=0)
+        p = z + (rz_next / rz) * p
+        rz = rz_next
+    return None
+
+
 def nicp(
     source: trimesh.Trimesh,
     target: trimesh.Trimesh,
@@ -119,6 +166,7 @@ def nicp(
     verbose: bool = False,
     on_progress: Callable[[int, int], None] | None = None,
     on_preview: Callable[[np.ndarray], None] | None = None,
+    use_pcg: bool | None = None,
 ) -> np.ndarray:
     """deforms source onto target, returning an (n, 3) array of deformed
     source vertices - same length/order as source.vertices, so
@@ -155,6 +203,9 @@ def nicp(
     (step, total_steps) and the current deformed vertex array respectively,
     so a caller can drive a progress bar and/or show the fit converging
     live without waiting for the whole schedule to finish.
+
+    use_pcg picks how a changed system is solved (see _pcg): None means
+    only in the browser, where it saves most of the factorizations.
     """
     src_v = np.asarray(source.vertices, dtype=np.float64)
     n = len(src_v)
@@ -185,6 +236,8 @@ def nicp(
     stiffness_gram = (kron_MG.T @ kron_MG).tocsc()
     data_gram_cache: tuple[np.ndarray, sparse.csc_matrix] | None = None
     factor = None
+    factor_is_lu = False  # the spsolve fallback is no good as a preconditioner
+    use_pcg = USE_PCG if use_pcg is None else use_pcg
     factor_key: tuple[float, bytes] | None = None
 
     for step, alpha in enumerate(alphas):
@@ -221,12 +274,22 @@ def nicp(
             # survived the distance cut - once the fit settles, the inner
             # iterations at one stiffness level keep the same set, so the
             # factorization is reused and only the right-hand side changes.
+            #
+            # a different matrix first gets a few conjugate gradient steps
+            # with the factorization it has (see _pcg); only when those don't
+            # converge is it factorized itself. the answer is the same to well
+            # below a micrometre, with about a quarter of the factorizations
             key = (float(alpha), np.packbits(w.astype(bool)).tobytes())
             if factor is None or key != factor_key:
                 if data_gram_cache is None or not np.array_equal(data_gram_cache[0], w):
                     data_gram_cache = (w, (WD.T @ WD).tocsc())
                 AtA = (alpha * alpha * stiffness_gram + data_gram_cache[1]).tocsc()
+                solved = _pcg(AtA, AtB, X, factor) if use_pcg and factor_is_lu else None
+                if solved is not None:
+                    X = solved
+                    continue
                 factor = _factorize_spd(AtA)
+                factor_is_lu = isinstance(getattr(factor, "__self__", None), SuperLU)
                 factor_key = key
             X = factor(AtB)
             if X.ndim == 1:
